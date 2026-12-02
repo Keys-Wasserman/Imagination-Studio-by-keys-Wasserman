@@ -168,6 +168,7 @@ sign-in. Never post keys, tokens or private addresses in issues, logs or screens
 |---|---|
 | [Windows](docs/windows.md) | Native setup, components, qualification and tray |
 | [Mac & Linux installation](docs/installation.md) | Hardware, install flags, upgrades, memory guards and workers |
+| [AMD GPU on Linux (ROCm)](docs/rocm-linux.md) | A tested Strix Halo install, what differs from CUDA, and measured times |
 | [Moving an install](docs/moving-an-install.md) | Reusing models and compiled Python packages, similar-machine copies and cross-platform limits |
 | [User guide](docs/user-guide.md) | Screenshots, phone access, image/video tools, Slate and the Library |
 | [Voice, music and brains](docs/audio-guide.md) | Audio backends, song engines, references and local brains |
