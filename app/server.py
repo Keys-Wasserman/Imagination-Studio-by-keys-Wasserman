@@ -237,8 +237,15 @@ def machine() -> tuple[str, str]:
             try:
                 GPU_NAME.append(subprocess.run([*memory_guard.nvidia_argv(), "--query-gpu=name", "--format=csv,noheader"],
                                                capture_output=True, text=True, timeout=5).stdout.strip().splitlines()[0])
-            except (OSError, IndexError, subprocess.TimeoutExpired):
+            except OSError:
+                # no nvidia-smi at all: an AMD GPU on a ROCm torch (Strix Halo's unified memory) names itself by
+                # rocminfo. The banner does not start with "CUDA · ", so the page keeps the unified-memory face
+                amd = amd_gpu_name()
+                if amd:
+                    return "spark", f"ROCM · {amd.upper()} · H3-ROCM"
                 return "spark", "DGX SPARK · CUDA · H3-CUDA"  # not kept: asked again on a later call
+            except (IndexError, subprocess.TimeoutExpired):
+                return "spark", "DGX SPARK · CUDA · H3-CUDA"  # a busy or failing driver: not kept, asked again later
         # the same build on a CUDA workstation (an RTX Pro 6000): named by its card, not as a DGX Spark; paired cards
         # (STUDIO_GPUS) as "2× <card>"
         paired = memory_guard.paired_gpus()
@@ -254,6 +261,29 @@ def machine() -> tuple[str, str]:
         except (OSError, subprocess.TimeoutExpired):
             return "mac", "MAC · APPLE SILICON MX · H3-METAL"
     return "mac", f"{MAC_MODEL[0].upper()} · APPLE SILICON MX · H3-METAL"
+
+
+AMD_NAME: list = []
+
+
+def amd_gpu_name() -> str:
+    """The AMD GPU's marketing name from rocminfo (asked once), or "" when there is no ROCm GPU."""
+    if not AMD_NAME:
+        name = ""
+        rocminfo = shutil.which("rocminfo") or ("/opt/rocm/bin/rocminfo" if os.path.exists("/opt/rocm/bin/rocminfo") else None)
+        if rocminfo:
+            try:
+                said = subprocess.run([rocminfo], capture_output=True, text=True, timeout=10).stdout
+                for agent in said.split("*******"):
+                    if re.search(r"Device Type:\s+GPU", agent):
+                        found = re.search(r"Marketing Name:\s+(.+)", agent)
+                        if found:
+                            name = found.group(1).strip()
+                            break
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        AMD_NAME.append(name)
+    return AMD_NAME[0]
 
 
 def card_face() -> bool:
@@ -2677,7 +2707,7 @@ def state() -> dict:
             "music": music.state(),
             # NVIDIA Nemotron 3.5 Bolt, the brains' Studio-managed engine (bolt.py): its state, backend and memory
             "bolt": bolt.summary(),
-            "engine": ("CUDA · SD-Turbo (512x512 only)" if windows_storyboard.status()["available"] else "unavailable (Windows UI-only preview)") if WINDOWS else ("CUDA · TensorFold int8" if SPARK_ENGINE_LIB.exists() else "CUDA · ComfyUI") if SPARK else ("native Zig engine" if zig_ready() else "MLX engine")}
+            "engine": ("CUDA · SD-Turbo (512x512 only)" if windows_storyboard.status()["available"] else "unavailable (Windows UI-only preview)") if WINDOWS else ("CUDA · TensorFold int8" if SPARK_ENGINE_LIB.exists() else ("ROCm · ComfyUI" if machine()[1].startswith("ROCM · ") else "CUDA · ComfyUI")) if SPARK else ("native Zig engine" if zig_ready() else "MLX engine")}
     if local_windows:
         out["image_model_options"] = choices
         out["windows_runtime"] = {"qualification": selected_mode, "image_models": choices,
