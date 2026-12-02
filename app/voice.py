@@ -905,6 +905,7 @@ class Cuda(Served):
                 "first_audio_ms": answers[0].get("first_audio_ms") if answers else None,
                 "encode_ms": answers[0].get("encode_ms") if answers else None,
                 "load_s": job.get("load_s"), "device_gb": self.device_gb,
+                "peak_memory_gb": max((float(a["peak_memory_gb"]) for a in answers if a.get("peak_memory_gb") is not None), default=None),
                 "chunks": len(answers), "finish": ["stop" if a.get("eos") else "length" for a in answers], "stream": live,
                 **({"stalled": stalls} if stalls else {})}
 
@@ -934,6 +935,65 @@ class Cuda(Served):
         if redraws:
             answer = {**answer, "stalled": {"part": index + 1, "at_s": first, "redraws": redraws, "seed": kept, "still": at}}
         return answer
+
+
+def rocm_torch(prefix: Path | None = None) -> bool:
+    """The studio venv's torch is a ROCm build (music.rocm_torch: its torch/version.py names a HIP version)."""
+
+    try:
+        import music
+    except ImportError:  # pragma: no cover - imported as app.voice from outside the app folder
+        from app import music
+    return music.rocm_torch(prefix)
+
+
+class Rocm(Cuda):
+    """Drama 3 on an AMD GPU under Linux (ROCm): ``spark/drama3_rocm.py``, a PyTorch engine run in the Studio's own
+    venv (``$PREFIX/venv``, torch for ROCm) as its own process, never imported into the app. It reads Fish's
+    checkpoint as downloaded (``hf download fishaudio/drama-3``: no conversion and no separate codec file) and speaks
+    the same ``--serve`` protocol (``Served``); as with the CUDA engine, long text goes in parts and the app checks
+    the words (``redrawn``). The backbone is transformers' Qwen3.5 MoE with the FP8 experts kept as they are; one frame
+    is a compiled step replayed as a HIP graph (``spark/drama3_rocm_fast.py``).
+
+    Measured on a Radeon 8060S (gfx1151, Ryzen AI Max+ 395, 128 GB unified memory): 21.7 frames a second (about real
+    time: a 16.6 s line in 20.3 s), about 27 s to load with torch.compile's cache warm (about 75 s the first time),
+    41 GB of GPU memory at the peak. The take is written whole when done: it does not play while it is made.
+    """
+
+    name, label = "rocm", "PyTorch ROCm · AMD GPU"
+    fps, load_s = 21.5, 30.0  # measured on the 8060S: 21.7 frames a second; 27 s to load, cache warm
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prefix = Path(os.environ.get("PREFIX", Path.home() / ".local/opt/tensorfold-studio")).expanduser()
+        self.python = Path(os.environ.get("DRAMA3_ROCM_PYTHON", self.prefix / "venv" / "bin" / "python")).expanduser()
+        self.engine = SPARK_DIR / "drama3_rocm.py"
+
+    def environment(self) -> dict:
+        return dict(os.environ)
+
+    def look(self) -> str:
+        if not sys.platform.startswith("linux"):
+            return "The ROCm backend runs on Linux with an AMD GPU."
+        if not os.access(self.python, os.X_OK):
+            return f"No Python at {self.python} (the Studio's venv; DRAMA3_ROCM_PYTHON names another)."
+        if not rocm_torch(self.prefix):
+            return f"The Studio's venv at {self.prefix / 'venv'} has no ROCm build of torch (the ROCm backend needs one)."
+        self.model = located("drama3-checkpoint", self.model,
+                             lambda p: (p / "config.json").is_file() and (p / "model.safetensors.index.json").is_file())
+        if not (self.model / "config.json").is_file() or not (self.model / "model.safetensors.index.json").is_file():
+            return (f"No Drama 3 checkpoint at {self.model} (hf download fishaudio/drama-3 --local-dir ~/models/drama-3, "
+                    "39 GB; DRAMA3_CUDA_MODEL names another)." + found_hint("drama3-checkpoint"))
+        if not (self.model / "codec.pth").is_file():
+            return f"No codec.pth in {self.model} (the checkpoint's codec: download it again, hf resumes)."
+        free = mem_available_gb()
+        if 0 <= free < self.NEED_GB and not comfy_up():
+            return (f"Drama 3 needs about {self.NEED_GB:.0f} GB of free memory and this machine has {free:.0f} GB available "
+                    "now (something outside the studio holds the rest).")
+        return ""
+
+    def argv(self) -> list[str]:
+        return [str(self.python), "-I", str(self.engine), "--model", str(self.model), "--serve", "1"]
 
 
 LIVE: dict[str, dict] = {}  # a running take's raw PCM parts, as the engine writes them (the live WAV, /live)
@@ -1030,14 +1090,25 @@ def join_wavs(files: list[Path], target: Path, gap_s: float) -> None:
                 out.writeframes(handle.readframes(handle.getnframes()))
 
 
-BACKENDS = {"mlx": Mlx, "cuda": Cuda}
+BACKENDS = {"mlx": Mlx, "cuda": Cuda, "rocm": Rocm}
 _backend = None
+
+
+def default_backend() -> str:
+    """``mlx`` on a Mac; on Linux ``rocm`` when the Studio's torch is a ROCm build (an AMD GPU: the CUDA engine cannot
+    run there) and no CUDA engine is named, else ``cuda``."""
+
+    if not SPARK:
+        return "mlx"
+    if sys.platform.startswith("linux") and not WINCUDA and not os.environ.get("DRAMA3_CUDA_BIN") and rocm_torch():
+        return "rocm"
+    return "cuda"
 
 
 def backend():
     global _backend
     if _backend is None:
-        chosen = os.environ.get("DRAMA3_BACKEND") or ("cuda" if SPARK else "mlx")
+        chosen = os.environ.get("DRAMA3_BACKEND") or default_backend()
         _backend = BACKENDS.get(chosen, Cuda)()
     return _backend
 
@@ -1273,7 +1344,7 @@ def perform(job: dict) -> bool:
             return False
         if params.get("ref_audio") and not params.get("ref_text") and measured.get("ref_texts"):
             params["ref_text"] = str(measured["ref_texts"][0]).strip()  # what the engine heard in the clip
-        if one.name != "cuda":  # the CUDA engine's parts are checked as they are made (``Cuda.unstalled``)
+        if not isinstance(one, Cuda):  # the CUDA and ROCm engines' parts are checked as they are made (``Cuda.unstalled``)
             measured = unstalled(job, one, params, wav, reference, measured)
             if measured is None:
                 return False
