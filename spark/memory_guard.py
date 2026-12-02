@@ -102,6 +102,11 @@ MEASURED = {"int8": ((15_390, 57_575), (39_216, 62_187), (39_216, 64_200), (59_8
             "bf16": ((7_290, 75_369), (7_360, 74_805), (15_390, 75_898), (16_560, 75_841), (16_560, 76_160), (25_760, 76_237),
                      (30_360, 76_505), (34_960, 76_600))}
 POLL_S, RATE_WINDOW_S, STALL_WINDOW_S, STALL_SHARE = 0.05, 0.25, 2.0, 0.5
+# The rate rule (verdict) only judges a machine within RATE_MARGIN floors of running out. Loading a model's weights
+# takes 20 to 30 GB from MemAvailable in a quarter of a second, an extrapolated 90 GB a second, at 90 GB available
+# (MiniMax Music 3 from a warm page cache on a Radeon 8060S, 128 GB): the render was stopped with seven times the
+# floor still free. The absolute floor is not affected.
+RATE_MARGIN = 4
 
 
 # ---------- the machine ----------
@@ -972,7 +977,8 @@ def verdict(samples: list[tuple[float, int]], floor: int, stalled: float = 0.0) 
     server only under twice the floor available: loading the models from a cold start (the text encoder, then
     42 GB of H3 staged from the page cache) has the kernel reclaim cache for seconds, which it counts as waiting
     on memory, with half the machine still available (a 2-minute clip was stopped so with 62 GB available, and
-    ran to the end without the stop). Running out is caught by the floor and the rate of the fall."""
+    ran to the end without the stop). Running out is caught by the floor and, within RATE_MARGIN floors of it, by
+    the rate of the fall: a weight load's fast fall from far above the floor is not a machine running out."""
 
     now, free = samples[-1]
     if free < floor:
@@ -980,7 +986,7 @@ def verdict(samples: list[tuple[float, int]], floor: int, stalled: float = 0.0) 
     before = next(((t, m) for t, m in samples if now - t <= RATE_WINDOW_S), samples[-1])
     if now - before[0] >= RATE_WINDOW_S * 0.6:
         fall = (before[1] - free) / (now - before[0])
-        if fall > 0 and free - fall < floor / 3:
+        if fall > 0 and free < RATE_MARGIN * floor and free - fall < floor / 3:
             return (f"{free} MB available and falling by {fall:.0f} MB a second, which is under {floor // 3} MB within a second "
                     f"(the floor is {floor} MB)")
     if STALL_SHARE and stalled >= STALL_SHARE and free < 2 * floor:
