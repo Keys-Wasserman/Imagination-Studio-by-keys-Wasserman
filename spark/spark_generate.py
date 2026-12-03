@@ -859,6 +859,25 @@ def prompt_of(args) -> str:
     return text.strip()
 
 
+def default_sparsity(args, loras: bool) -> float:
+    """FastH3's attention for a clip: what was asked (--sparsity), else 0.8 on TensorFold's engine and on an AMD GPU,
+    else by size."""
+
+    sparsity = args.sparsity
+    if sparsity is None and args.engine == "tensorfold":
+        sparsity = 0.8    # what FastH3 was trained with; the engine's sparse kernel is the faster one at every size
+    if sparsity is None and not loras and rocm_torch():
+        # on an AMD GPU (a ROCm torch) FastH3 keeps the sparse attention it was trained with at every size: dense
+        # attention at 4 passes made 1120x480 drafts that start from text 25-39 % darker than the same seeds sparse
+        # (the Spark's engine) and than their own 8-pass keepers, which were sparse; image-start drafts matched
+        sparsity = 0.8
+    if sparsity is None:
+        # sparse attention pays off once the video rows dominate. Measured on a GB10, a pass at 864x480 takes
+        # 10.5 s dense and 11.1 s sparse; at 1344x768, 33.4 s dense and 29.4 s sparse
+        sparsity = 0.8 if args.width * args.height >= 700_000 else 0.0
+    return sparsity
+
+
 def video(args) -> None:
     for name, value, step in (("width", args.width, 32), ("height", args.height, 32)):
         if value % step:
@@ -885,13 +904,7 @@ def video(args) -> None:
         # the undistilled model: ComfyUI's own blocks, dense attention (FastH3's sparse routing is FastH3's), the
         # model's own schedule (video shift 12, audio 3)
         args.engine, args.weights, args.sparsity = "comfy", "bf16", 0.0
-    sparsity = args.sparsity
-    if sparsity is None and args.engine == "tensorfold":
-        sparsity = 0.8    # what FastH3 was trained with; the engine's sparse kernel is the faster one at every size
-    if sparsity is None:
-        # sparse attention pays off once the video rows dominate. Measured on a GB10, a pass at 864x480 takes
-        # 10.5 s dense and 11.1 s sparse; at 1344x768, 33.4 s dense and 29.4 s sparse
-        sparsity = 0.8 if args.width * args.height >= 700_000 else 0.0
+    sparsity = default_sparsity(args, bool(loras))
     if args.engine == "tensorfold" and not ENGINE_LIB.exists():
         sys.exit(f"no TensorFold engine at {ENGINE_LIB}: run spark/build-engine.sh, or use --engine comfy")
     last = side("kind").read_text().strip() if side("kind").exists() else ""
