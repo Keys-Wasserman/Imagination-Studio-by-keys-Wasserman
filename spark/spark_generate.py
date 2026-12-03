@@ -46,7 +46,23 @@ MAC = sys.platform == "darwin"
 # native Windows (the CUDA tier, app/windows_cuda.py): the same graphs on the Windows ComfyUI, which comfy_win.py (the
 # port of comfy.sh) starts and stops; PREFIX and SPARK_MODELS are the Windows install's (the app sets them)
 WINDOWS = sys.platform == "win32"
-ENGINE = "mps" if MAC else "cuda"
+
+
+def rocm_torch(prefix: Path | None = None) -> bool:
+    """The studio venv's torch is a ROCm build (an AMD GPU): its torch/version.py names a HIP version. Read from the
+    file, not imported (this process does not load torch)."""
+
+    for one in ((prefix or PREFIX) / "venv" / "lib").glob("python*/site-packages/torch/version.py"):
+        try:
+            if re.search(r"^hip\b.*=\s*['\"]\d", one.read_text(), re.M):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+# what the job logs name as the engine: PyTorch's Metal device on a Mac, its ROCm build on an AMD GPU, else CUDA
+ENGINE = "mps" if MAC else ("rocm" if not WINDOWS and rocm_torch() else "cuda")
 COMFY_SH = HERE.parent / "mac" / "comfy.sh" if MAC else HERE / "comfy.sh"
 
 
@@ -814,7 +830,7 @@ def reference(args) -> None:
     kind = "Ref2VA with the Turbo adapter" if mode == "turbo" else "Ref2VA"
     count = (f"{len(pictures)} reference picture(s)" + (f", {len(videos)} video(s)" if videos else "")
              + (f", {len(audios)} audio clip(s)" if audios else "") + (", the videos' own sound" if videos and args.ref_video_sound else ""))
-    print(f"[tensorfold] engine: cuda (ComfyUI, MiniMax H3 {kind}, {name.split('pruned_')[1].split('.')[0]}), "
+    print(f"[tensorfold] engine: {ENGINE} (ComfyUI, MiniMax H3 {kind}, {name.split('pruned_')[1].split('.')[0]}), "
           f"{count}, {steps} passes, generating {args.width}x{args.height}, {args.frames} frames", flush=True)
     for line in said:
         print(f"[tensorfold] reference {line}", flush=True)
@@ -829,7 +845,7 @@ def reference(args) -> None:
     if not cropped:
         crop_file(target, args.crop)
     progress_file.done(seconds_taken, target.name)
-    print("[tensorfold] " + json.dumps({"output": str(target), "engine": "cuda", "model": "ref2va", "mode": mode,
+    print("[tensorfold] " + json.dumps({"output": str(target), "engine": ENGINE, "model": "ref2va", "mode": mode,
                                         "forwards": steps, "total_s": round(seconds_taken, 1), "frames": args.frames,
                                         "size": [args.width, args.height], "references": len(pictures),
                                         "reference_videos": len(videos), "reference_audios": len(audios),
@@ -953,7 +969,7 @@ def video(args) -> None:
     cropped = crop_frames(w, args.crop, args.width, args.height) if args.crop else True
     attention = f"sparse attention {sparsity}" if sparsity > 0 else "dense attention"
     runs = ("TensorFold int8 blocks in ComfyUI" + (", the LoRA merged into them" if loras else "")) if args.engine == "tensorfold" else "ComfyUI, MiniMax H3 bf16" if base else f"ComfyUI, FastH3 {args.weights}"
-    print(f"[tensorfold] engine: cuda ({runs}, {attention}), generating "
+    print(f"[tensorfold] engine: {ENGINE} ({runs}, {attention}), generating "
           f"{args.width}x{args.height}, {args.frames} frames", flush=True)
     progress_file.begin(f"{runs} · {args.width}x{args.height} {args.frames}f", args.steps)
     if gpus.split():
@@ -964,7 +980,7 @@ def video(args) -> None:
     finish_sound(item, target, args.frames)
     if not cropped:
         crop_file(target, args.crop)
-    print("[tensorfold] " + json.dumps({"output": str(target), "engine": "cuda", "forwards": args.steps,
+    print("[tensorfold] " + json.dumps({"output": str(target), "engine": ENGINE, "forwards": args.steps,
                                         "total_s": round(seconds, 1), "frames": args.frames,
                                         "size": [args.width, args.height], "sparsity": sparsity,
                                         **({"cropped_to": args.crop} if args.crop else {})}), flush=True)
@@ -1138,7 +1154,7 @@ def music(args) -> None:
         sys.exit(f"not installed: {', '.join(missing)} (bash oneshot-setup-spark.sh --music; a ComfyUI that was running "
                  "before the install needs bash spark/comfy.sh stop)")
     w = music_workflow(caption, lyrics, args.seconds, args.seed, args.steps, args.cfg, args.ar_cfg, args.top_k)
-    print(f"[tensorfold] engine: cuda (ComfyUI, MiniMax Music 3: DiT fp16, text encoder bf16), up to {args.seconds:g} s, "
+    print(f"[tensorfold] engine: {ENGINE} (ComfyUI, MiniMax Music 3: DiT fp16, text encoder bf16), up to {args.seconds:g} s, "
           f"seed {args.seed}, {args.steps} steps", flush=True)
     stages: list = []
     item, seconds = render(w, "12", {"5": "ar", "12": "dit"}, stages)
@@ -1155,7 +1171,7 @@ def music(args) -> None:
     took = dict(stages)
     ar, dit = took.get("MiniMaxMusic3TextEncode", 0.0), took.get("KSampler", 0.0)
     dav = took.get("VAEDecodeAudioTiled", 0.0)
-    print("[tensorfold] " + json.dumps({"output": str(target), "engine": "cuda", "model": "music3", "audio_s": round(audio_s, 2),
+    print("[tensorfold] " + json.dumps({"output": str(target), "engine": ENGINE, "model": "music3", "audio_s": round(audio_s, 2),
                                         "asked_s": args.seconds, "seed": args.seed, "steps": args.steps,
                                         "ar_s": round(ar, 1), "dit_s": round(dit, 1), "dav_s": round(dav, 1),
                                         "load_s": round(sum(t for name, t in stages if name in ("UNETLoader", "CLIPLoader", "VAELoader")), 1),
@@ -1322,12 +1338,12 @@ def sound(args) -> None:
         if foley:
             name = upload(str(prepared_clip(args.video, seconds, Path(scratch))))
             w = foley_workflow(name, args.prompt, args.negative, seconds, args.seed, args.steps, args.cfg)
-            print(f"[tensorfold] engine: cuda (ComfyUI, MMAudio large_44k_v2, bf16), {seconds:.2f} s of the clip, seed {args.seed}, "
+            print(f"[tensorfold] engine: {ENGINE} (ComfyUI, MMAudio large_44k_v2, bf16), {seconds:.2f} s of the clip, seed {args.seed}, "
                   f"{args.steps} steps", flush=True)
         else:
             w = (audio3_workflow(args.prompt, seconds, args.seed) if audio3
                  else sfx_workflow(args.prompt, args.negative, seconds, args.seed, args.steps, args.cfg))
-            print(f"[tensorfold] engine: cuda (ComfyUI, {spark_audio3.TITLE if audio3 else 'Stable Audio Open 1.0'}), "
+            print(f"[tensorfold] engine: {ENGINE} (ComfyUI, {spark_audio3.TITLE if audio3 else 'Stable Audio Open 1.0'}), "
                   f"{seconds:g} s, seed {args.seed}, {args.steps} steps", flush=True)
         try:
             item, took = render(w, "12")
@@ -1340,7 +1356,7 @@ def sound(args) -> None:
     if foley:
         sound_generate.lay(Path(args.video), target, Path(args.clip_out), args.replace, args.foley_db)
     made = {"model": "MMAudio large_44k_v2" if foley else spark_audio3.TITLE if audio3 else "Stable Audio Open 1.0", "rate": MUSIC_RATE,
-            "seconds": round(seconds, 3), "engine": "cuda", "render_s": round(took, 1), **level}
+            "seconds": round(seconds, 3), "engine": ENGINE, "render_s": round(took, 1), **level}
     if not foley:
         made["sound_model"] = spark_audio3.MODEL if audio3 else "stable-audio-open-1.0"
     sound_generate.write_take(args, made, started)
@@ -1448,7 +1464,7 @@ def image(args) -> None:
             item, seconds = render(flux3_workflow(args, text, seed, caption), "12")
             out = target.with_name(f"{target.stem}_s{seed}{target.suffix}") if args.seeds else target
             fetch(item, out)
-            print("[tensorfold] " + json.dumps({"output": str(out), "engine": "cuda", "model": args.model,
+            print("[tensorfold] " + json.dumps({"output": str(out), "engine": ENGINE, "model": args.model,
                                                 "width": args.width, "height": args.height, "seed": seed,
                                                 "steps": args.steps or FLUX3[args.model][1], "upsampled": args.upsample,
                                                 "total_s": round(seconds, 1)}), flush=True)
@@ -1458,7 +1474,7 @@ def image(args) -> None:
         item, seconds = render(w, "12")
         out = target.with_name(f"{target.stem}_s{seed}{target.suffix}") if args.seeds else target
         fetch(item, out)
-        print("[tensorfold] " + json.dumps({"output": str(out), "engine": "cuda", "width": args.width,
+        print("[tensorfold] " + json.dumps({"output": str(out), "engine": ENGINE, "width": args.width,
                                             "height": args.height, "seed": seed, "turbo": not args.base,
                                             "total_s": round(seconds, 1)}), flush=True)
 
