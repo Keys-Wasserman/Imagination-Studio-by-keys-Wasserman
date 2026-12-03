@@ -75,6 +75,15 @@ case "${1:-start}" in
       mkdir -p "$NODE"
       cp "$HERE/studio_mmaudio/__init__.py" "$NODE/__init__.py.$$" && mv -f "$NODE/__init__.py.$$" "$NODE/__init__.py"
     fi
+    # a ROCm torch (an AMD GPU): the Studio's fixes for ComfyUI on ROCm (spark/studio_rocm: the Qwen vision patch
+    # embedding as a matmul, not MIOpen's Conv3d, which crashed image-start jobs). It does nothing on another torch
+    ROCM=0
+    if "$PREFIX/venv/bin/python" -c 'import sys, torch; sys.exit(0 if torch.version.hip else 1)' 2>/dev/null; then ROCM=1; fi
+    NODE="$PREFIX/ComfyUI/custom_nodes/studio_rocm"
+    if [ "$ROCM" = 1 ] && [ -f "$HERE/studio_rocm/__init__.py" ]; then
+      mkdir -p "$NODE"
+      cp "$HERE/studio_rocm/__init__.py" "$NODE/__init__.py.$$" && mv -f "$NODE/__init__.py.$$" "$NODE/__init__.py"
+    fi
     cd "$PREFIX/ComfyUI"
     COMMAND=("$PREFIX/venv/bin/python" main.py --listen 127.0.0.1 --port "$PORT")
     if [ "${STUDIO_AUDIO3_CALIBRATION:-0}" = 1 ]; then
