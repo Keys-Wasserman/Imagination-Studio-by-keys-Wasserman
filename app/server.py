@@ -2314,19 +2314,32 @@ def long_take(job: dict) -> bool:
     total = int(params["total_seconds"])
     pieces = plan(total, int(params.get("segment_seconds", LONGEST)))
     beats = long_prompt.adopt_beats(params)
-    prompts = long_prompt.parts(params.get("prompt") or "", beats, len(pieces))
+    prompts = long_prompt.parts(params.get("prompt") or "", beats, len(pieces), pieces)
+    # where each part opens: chained on the last frame of the part before (the default), or fresh for a cut
+    starts = long_prompt.part_starts(params, prompts, long_prompt.segment_bodies(params.get("prompt") or ""))
+    params["part_starts"] = starts  # recorded on the job, so the queue shows how each part opened
     final = clip_target(job["id"], params)  # the long video and its parts share the take's own folder
     folder = final.parent
     folder.mkdir(parents=True, exist_ok=True)
-    image, clips = params.get("image"), []
+    opening_image = params.get("image")  # a first-frame picture for the first part only
+    chained_parts: list[bool] = []
+    clips = []
     for index, seconds in enumerate(pieces):
         prompt = prompts[index]
-        if index:
+        chained = index > 0 and starts[index]["start"] == long_prompt.START_PREVIOUS
+        chained_parts.append(chained)
+        if index == 0:
+            image = opening_image
+        elif chained:
             still = folder / f"seg{index:03d}_first.jpg"
             last_frame(clips[-1], still)
             image = relative(still)
+        else:
+            image = None
+        if index:
+            job["log"] += f"part {index + 1}: {'chained' if chained else 'fresh start'} ({starts[index]['why']})\n"
         if image:
-            prompt = long_prompt.with_picture(prompt, chained=bool(index), lead=LEAD)
+            prompt = long_prompt.with_picture(prompt, chained=chained, lead=LEAD)
         target = folder / f"seg{index + 1:03d}.mp4"
         piece = {**params, "prompt": prompt, "image": image, "seconds": seconds, "output": relative(target),
                  "seed": int(params.get("seed", 0)) + index}
@@ -2340,7 +2353,7 @@ def long_take(job: dict) -> bool:
     # join: every part after the first repeats the frame it started from, so that frame is dropped (chain.py)
     job["progress"] = {"stage": "joining", "at": len(clips), "of": len(clips)}
     try:
-        chain.join(clips, final, total, FPS, folder, environment({}))
+        chain.join(clips, final, total, FPS, folder, environment({}), drop_first=chained_parts)
     except chain.JoinFailed as error:
         job["log"] += error.log
         raise RuntimeError(str(error)) from None
