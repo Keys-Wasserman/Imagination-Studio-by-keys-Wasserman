@@ -575,6 +575,7 @@ class Engine:
         if request.get("max_frames"):
             cap = min(cap, int(request["max_frames"]))
         stop = StopRule(min_frames=int(0.55 * chars))
+        t_gen = time.time() - began  # the reference's encoding and the prompt, before the backbone's prefill
         result = self.generate(rows, float(request.get("temperature", 1.0)), int(request.get("top_k", 30)),
                                float(request.get("top_p", 0.9)), int(request.get("seed", 0)), cap, stop)
         frames = result["frames"]
@@ -596,6 +597,7 @@ class Engine:
                 "audio_s": round(audio_s, 3), "prompt_rows": result["prompt_rows"],
                 "ref_frames": int(refs[0][1].shape[1]) if refs else 0, "encode_ms": encode_ms,
                 "prefill_ms": int(result["prefill_s"] * 1000), "first_audio_ms": int(total * 1000),
+                "first_frame_ms": int((t_gen + result["first_s"]) * 1000),
                 "total_ms": int(total * 1000), "fps": round(len(result["frames"]) / max(result["decode_s"], 1e-9), 2),
                 "rtf": round(total / audio_s, 3) if audio_s else None, "wav": request.get("wav"), "pcm": request.get("pcm"),
                 "stream": False, "chunks": 1, "finish": [result["finish"]],

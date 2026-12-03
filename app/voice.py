@@ -247,7 +247,7 @@ QUIET_DBFS = -30.0  # under it is silence or the stall's flat hum (about -36 dBF
 STALL_REDRAWS = 3
 
 
-def stall(path: Path) -> float | None:
+def stall(path: Path, limits: tuple[float, float, float] | None = None) -> float | None:
     """Where a take went quiet for good, in seconds, or None. Drama 3 sometimes speaks the first sentence or two of a
     long line and then only silence or a flat hum until the frame cap (about 1 in 5 paragraphs, the same seed and text
     every time; TensorFold issue 1275): after a second of speech, ``STALL_S`` under ``QUIET_DBFS`` at the end, or
@@ -273,13 +273,33 @@ def stall(path: Path) -> float | None:
     count = len(x) // window
     if not count:
         return None
-    loud = np.sqrt(np.mean(x[: count * window].reshape(count, window) ** 2, axis=1)) >= 32768 * 10 ** (QUIET_DBFS / 20)
+    quiet_dbfs, end_s, inside_s = limits or (QUIET_DBFS, STALL_S, STALL_INSIDE_S)
+    loud = np.sqrt(np.mean(x[: count * window].reshape(count, window) ** 2, axis=1)) >= 32768 * 10 ** (quiet_dbfs / 20)
     voiced = quiet = 0
     for index, on in enumerate(loud):
         voiced, quiet = (voiced + 1, 0) if on else (voiced, quiet + 1)
-        if voiced >= 20 and quiet * 0.05 >= STALL_INSIDE_S:
+        if voiced >= 20 and quiet * 0.05 >= inside_s:
             return round((index + 1 - quiet) * 0.05, 2)
-    return round((count - quiet) * 0.05, 2) if voiced >= 20 and quiet * 0.05 >= STALL_S else None
+    return round((count - quiet) * 0.05, 2) if voiced >= 20 and quiet * 0.05 >= end_s else None
+
+
+def reject(path: Path, seed: int, at: float | None, why: str = "stall") -> Path | None:
+    """A draw that is not kept goes to ``rejected/`` beside the take, never deleted: named by its seed and where it went
+    quiet, so a stall (or a false one) can be heard afterwards. Not listed in the Library (only take files are)."""
+
+    if not path.is_file():
+        return None
+    folder = path.parent / "rejected"
+    folder.mkdir(exist_ok=True)
+    stem = path.stem.split(".stall")[0]
+    tag = f"quiet-at-{at:.1f}s" if at is not None else "whole"
+    target = folder / f"{stem}.seed{seed}.{why}-{tag}{path.suffix}"
+    n = 1
+    while target.exists():
+        n += 1
+        target = folder / f"{stem}.seed{seed}.{why}-{tag}.{n}{path.suffix}"
+    path.replace(target)
+    return target
 
 
 class Served:
@@ -298,6 +318,9 @@ class Served:
       kills the engine by its PID under ``DRAMA3_GUARD_GB`` (8 GB);
     - dies with the app: its stdin is the app's pipe, and the engine ends at the end of its input.
     """
+
+    # what a stall is on this engine (``stall``): quiet under this many dBFS, for this long at the end or inside
+    stall_limits = (QUIET_DBFS, STALL_S, STALL_INSIDE_S)
 
     load_s = 10.0
     NEED_GB = 50.0
@@ -903,6 +926,7 @@ class Cuda(Served):
                 "rtf": round(made / audio, 2) if audio else None, "total_s": round(time.time() - began, 1),
                 "engine_s": round(sum(float(a.get("total_ms") or 0) for a in answers) / 1000, 2),
                 "first_audio_ms": answers[0].get("first_audio_ms") if answers else None,
+                **({"first_frame_ms": answers[0]["first_frame_ms"]} if answers and answers[0].get("first_frame_ms") is not None else {}),
                 "encode_ms": answers[0].get("encode_ms") if answers else None,
                 "load_s": job.get("load_s"), "device_gb": self.device_gb,
                 "peak_memory_gb": max((float(a["peak_memory_gb"]) for a in answers if a.get("peak_memory_gb") is not None), default=None),
@@ -914,8 +938,10 @@ class Cuda(Served):
         times at most; the draw that speaks longest before going quiet is kept (one that never does, at once). Its
         answer then says ``stalled``: where the first draw went quiet and the redraws taken. None when cancelled."""
 
-        first = at = stall(out)
+        limits = self.stall_limits
+        first = at = stall(out, limits)
         draw, redraws, kept = {k: v for k, v in request.items() if k != "pcm"}, 0, request["seed"]
+        rejected = []
         while at is not None and redraws < STALL_REDRAWS:
             redraws += 1
             draw["seed"] += 1
@@ -924,16 +950,21 @@ class Cuda(Served):
             attempt = out.with_name(f"{out.stem}.stall{redraws}.wav")
             again = self.ask(job, {**draw, "wav": str(attempt)}, 120 + 1500 / 10)
             if again is None:
-                attempt.unlink(missing_ok=True)
+                reject(attempt, draw["seed"], None, "cancelled")
                 return None
-            now = stall(attempt)
+            now = stall(attempt, limits)
             if now is None or now > at:
+                rejected.append(reject(out, kept, at))
                 attempt.replace(out)
                 answer, at, kept = again, now, draw["seed"]
             else:
-                attempt.unlink(missing_ok=True)
+                rejected.append(reject(attempt, draw["seed"], now))
         if redraws:
-            answer = {**answer, "stalled": {"part": index + 1, "at_s": first, "redraws": redraws, "seed": kept, "still": at}}
+            kept_aside = [str(one) for one in rejected if one]
+            if kept_aside:
+                job["log"] += f"[tensorfold] the draws not kept are in {Path(kept_aside[0]).parent}\n"
+            answer = {**answer, "stalled": {"part": index + 1, "at_s": first, "redraws": redraws, "seed": kept, "still": at,
+                                            "rejected": kept_aside}}
         return answer
 
 
@@ -1381,6 +1412,7 @@ def perform(job: dict) -> bool:
             "rtf": measured.get("rtf"), "total_s": measured.get("total_s"), "peak_memory_gb": measured.get("peak_memory_gb"),
             "device_gb": measured.get("device_gb"),
             "chunks": measured.get("chunks"), "finish": measured.get("finish"), "first_audio_ms": measured.get("first_audio_ms"),
+            **({"first_frame_ms": measured["first_frame_ms"]} if measured.get("first_frame_ms") is not None else {}),
             "load_s": measured.get("load_s"), "engine_s": measured.get("engine_s"), "verify": checked_by_engine(measured),
             "streamed": bool(measured.get("stream")), "retaken": measured.get("retaken"), "stalled": measured.get("stalled"),
             "reference": {"path": params["ref_audio"], "text": params["ref_text"], "consent": True} if params.get("ref_audio") else None,
@@ -1420,8 +1452,10 @@ def unstalled(job: dict, one, params: dict, wav: Path, reference, measured: dict
     partway (``stall``) is made again with the next seed, not played, ``STALL_REDRAWS`` times at most, and the draw
     that speaks longest before going quiet is kept. None when the job was cancelled."""
 
-    first = at = stall(wav)
+    limits = getattr(one, "stall_limits", None)
+    first = at = stall(wav, limits)
     seed, redraws, kept = int(params["seed"]), 0, None
+    rejected = []
     while at is not None and redraws < STALL_REDRAWS:
         redraws += 1
         seed += 1
@@ -1429,17 +1463,21 @@ def unstalled(job: dict, one, params: dict, wav: Path, reference, measured: dict
         attempt = wav.with_name(f"{wav.stem}.stall{redraws}.wav")
         again = one.make(job, params["text"], attempt, reference, seed, {k: params[k] for k in SAMPLING}, live=False)
         if again is None:
-            attempt.unlink(missing_ok=True)
+            reject(attempt, seed, None, "cancelled")
             return None
-        now = stall(attempt)
+        now = stall(attempt, limits)
         if now is None or now > at:
+            rejected.append(reject(wav, kept if kept is not None else int(params["seed"]), at))
             attempt.replace(wav)
             measured = {**again, "load_s": measured.get("load_s"), "first_audio_ms": measured.get("first_audio_ms")}
             at, kept = now, seed
         else:
-            attempt.unlink(missing_ok=True)
+            rejected.append(reject(attempt, seed, now))
     if redraws:
-        measured = {**measured, "stalled": {"at_s": first, "redraws": redraws, "seed": kept, "still": at}}
+        kept_aside = [str(one_file) for one_file in rejected if one_file]
+        if kept_aside:
+            job["log"] += f"[tensorfold] the draws not kept are in {Path(kept_aside[0]).parent}\n"
+        measured = {**measured, "stalled": {"at_s": first, "redraws": redraws, "seed": kept, "still": at, "rejected": kept_aside}}
     return measured
 
 
