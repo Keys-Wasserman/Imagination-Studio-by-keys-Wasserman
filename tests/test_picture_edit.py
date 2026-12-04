@@ -204,6 +204,20 @@ if __name__ == "__main__":
             print("ok", name)
 
 
+def test_an_h3_image_lora_is_its_own_kind():
+    home = Path(tempfile.mkdtemp())
+    (home / "loras").mkdir()
+    with_env({"LORA_OFFLINE": "1", "LORA_BUNDLE": str(home / "no-bundle")}, lambda: None)
+    lora_file(home / "loras/real.safetensors", ["lora_unet_blocks_0_attn_qkv_proj.lora_down.weight", "lora_unet_blocks_0_attn_qkv_proj.lora_up.weight"])
+    (home / "loras/hub.json").write_text(json.dumps([{"id": "real", "name": "Photoreal", "target": "h3-image", "strength": 0.5, "trigger": "ph0t0r34l"}]))
+    _, resolve, _ = loras.attach(home, ROOT, True)
+    picked = resolve([{"id": "real"}], "h3-image")
+    assert picked[0]["path"].endswith("real.safetensors") and picked[0]["strength"] == 0.5 and picked[0]["trigger"] == "ph0t0r34l"
+    assert "MiniMax H3 Image's edits" in refused(lambda: resolve([{"id": "real"}], "image"))
+    assert "for pictures" in refused(lambda: resolve([{"id": "real"}]))
+    assert loras.check(home / "loras/real.safetensors", "h3-image") == 1  # the video transformer's layout
+
+
 def test_h3_image_edits_from_words_and_refuses_what_is_qwens():
     from fastapi import FastAPI, HTTPException
     from fastapi.testclient import TestClient

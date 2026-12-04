@@ -35,7 +35,7 @@ const slDialogue = () => slFilm().dialogue || ((SL.p.voices || []).some(v => v.d
 const slSong = () => { const g = (SL.p.tf || {}).song || {}, bpm = Number(g.bpm), beats = Number(g.beatsPerBar) || 4; return bpm >= 20 && bpm <= 400 ? { name: g.name || "", bpm, beats, first: Number(g.firstBeat) || 0, bar: beats * 60 / bpm } : null; };
 const slClock = t => Math.floor(t / 60) + ":" + (t % 60).toFixed(1).padStart(4, "0");
 // LoRAs a shot can take: the hub's installed ones that go on a clip from text or a frame
-const slShotLoras = () => (typeof LORAS === "undefined" ? [] : LORAS).filter(r => r.installed && r.usable !== false && r.target !== "image" && (r.status || "ready") === "ready" && (r.needs || "text") === "text");
+const slShotLoras = () => (typeof LORAS === "undefined" ? [] : LORAS).filter(r => r.installed && r.usable !== false && r.target !== "image" && r.target !== "h3-image" && (r.status || "ready") === "ready" && (r.needs || "text") === "text");
 const slBlankShot = name => { const d = SL.p.defaults; return { id: slId("shot"), name, intent: "", spec: { durationSec: d.durationSec, fps: d.fps, aspectRatio: d.aspectRatio, lens: null, movement: null, size: null, angle: null },
   prompt: "", lockedLines: [], mutedLines: [], beatSheet: null, targetModel: "minimax-h3", maxChars: null, variants: [], history: [], takes: [], createdAt: slNow(), updatedAt: slNow() }; };
 const slKeep = (shot, label) => { if (!shot.prompt.trim()) return; shot.history.unshift({ id: slId("v"), savedAt: slNow(), label, prompt: shot.prompt }); shot.history = shot.history.slice(0, 50); };

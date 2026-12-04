@@ -19,13 +19,31 @@ def studio(spark=True, installed=True):
     for name in ("renders", "uploads", "scouts", "loras"):
         (home / name).mkdir(parents=True)
     if installed:
-        for node in ("ComfyUI-H3-ContactSheet", "ComfyUI-H3-Video-Upsampler", "h3-relay"):
+        for node in ("ComfyUI-H3-ContactSheet", "ComfyUI-H3-Video-Upsampler", "h3-relay", "ComfyUI-H3-FaceRefine",
+                     "ComfyUI-H3-FaceFix-PixelAILabs",
+                     "MaskVidExperiments", "ComfyUI-VOSR2"):
             (prefix / "ComfyUI/custom_nodes" / node).mkdir(parents=True)
+        designer = prefix / "ComfyUI/custom_nodes/H3-Character-Sheet-Designer/h3_character_sheet/minimax_image_node.py"
+        designer.parent.mkdir(parents=True)
+        designer.write_text("# test node\n")
+        core = prefix / "ComfyUI/comfy_extras/nodes_minimax_h3.py"
+        core.parent.mkdir(parents=True)
+        core.write_text("# test H3 Image conditioning\n")
+        (prefix / "face-site/ultralytics").mkdir(parents=True)
         for file in ("Workflows-Comfy/checkpoints/sam3.1_multiplex_fp16.safetensors",
+                     "Workflows-Comfy/ultralytics/bbox/face_yolov8n.pt",
+                     "Workflows-Comfy/vosr2/VOSR2/checkpoints/ema_model.safetensors",
+                     "Workflows-Comfy/vosr2/VOSR2/dinov2_vitl14.safetensors",
                      "Workflows-Comfy/latent_upscale_models/minimax_h3_latent_upscaler_3d_bf16.safetensors",
                      "MiniMax-H3-Comfy/diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors"):
             (models / file).parent.mkdir(parents=True, exist_ok=True)
             (models / file).write_bytes(b"x")
+        for file in ("diffusion_models/minimax_h3_image_pruned_w4a8.safetensors",
+                     "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+                     "vae/minimax_h3_image_vae_fp16.safetensors"):
+            target = models / "MiniMax-H3-Image-Comfy" / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x")
         for lora in ("turnaround", "video-upscaler", "person-remover"):
             (home / "loras" / f"{lora}.safetensors").write_bytes(b"x")
     os.environ.update(PREFIX=str(prefix), SPARK_MODELS=str(models))
@@ -72,6 +90,39 @@ def test_turnaround_checks():
     assert "outside" in refused(build, "turnaround", {"image": "/etc/passwd"}, "j")
 
 
+def test_h3_image_sheet_uses_the_designer_and_native_image_references(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    _, build, title, source, state = studio()
+    params = {"image": "uploads/a.png", "preset": "head", "expressions": True, "layout": True,
+              "style": "anime", "resolution": "high", "seed": 42}
+    command, _, outputs = build("h3sheet", params, "sheet1")
+    assert command[2:5] == ["image", "--model", "h3-image"]
+    assert command[command.index("--sheet-reference") + 1].endswith("uploads/a.png")
+    assert command[command.index("--sheet-style") + 1] == "anime"
+    assert "--sheet-layout" in command and outputs[0].endswith("scouts/sheet1/h3_character_sheet.png")
+    saved = json.loads(command[command.index("--sheet-state") + 1])
+    assert saved["schema_version"] == 3 and saved["expression_sheet"] is True and len(saved["views"]) == 6
+    assert title("h3sheet", params) == "H3 Image character sheet: a.png"
+    assert source("h3sheet", params) == "uploads/a.png"
+    assert state()["h3sheet"]["ready"]
+    assert "expressions need" in refused(build, "h3sheet", {**params, "preset": "five"}, "x")
+    assert "listed character sheet" in refused(build, "h3sheet", {**params, "preset": "unknown"}, "x")
+
+    sys.path.insert(0, str(PACK / "spark"))
+    import spark_generate as sg
+    monkeypatch.setattr(sg, "h3image_unet", lambda *_: "h3-image.safetensors")
+    monkeypatch.setattr(sg, "h3image_text", lambda: "encoder.safetensors")
+    args = SimpleNamespace(model="h3-image", width=2048, height=2048, steps=None,
+                           sheet_state=json.dumps(saved), sheet_style="anime", sheet_layout=True)
+    graph = sg.h3sheet_workflow(args, "reference.png", 42)
+    assert graph["21"]["class_type"] == "MiniMaxH3ImageCharacterSheetDesigner"
+    assert graph["5"]["inputs"]["images.image_0"] == ["21", 4]
+    assert graph["5"]["inputs"]["images.image_1"] == ["21", 3]
+    assert graph["12"]["inputs"]["positive"] == ["5", 0]
+
+
 def test_upscale():
     _, build, *_ = studio()
     command, _, outputs = build("upscale", {"video": "renders/c.mp4"}, "j2")
@@ -95,6 +146,54 @@ def test_remove_and_mask():
     assert "who to remove" in refused(build, "remove", {"video": "renders/c.mp4"}, "j")
     assert "window" in refused(build, "remove", {"video": "renders/c.mp4", "person": "x", "window": 30}, "j")
     assert "not a picture" in refused(build, "remove", {"video": "renders/c.mp4", "person": "x", "clean_frame": "renders/c.mp4"}, "j")
+
+
+def test_facefix():
+    home, build, title, source, state = studio()
+    params = {"video": "renders/c.mp4", "image": "uploads/a.png"}
+    command, _, outputs = build("facefix", params, "j6")
+    assert command[2] == "facefix" and command[command.index("--face") + 1].endswith("uploads/a.png")
+    assert (command[command.index("--canvas") + 1], command[command.index("--steps") + 1], command[command.index("--denoise") + 1]) == ("512", "8", "0.5")
+    assert (command[command.index("--full-fix-below-px") + 1], command[command.index("--no-fix-above-px") + 1]) == ("110", "180")
+    assert command[command.index("--prompt") + 1] == ""          # the author's: the face picture alone guides the pass
+    assert outputs[0].endswith("renders/j6.mp4") and outputs[1].endswith("masks/j6/face_crops.mp4")
+    assert title("facefix", params) == "Fix faces: c.mp4" and source("facefix", params) == "renders/c.mp4"
+    assert "choose a picture" in refused(build, "facefix", {"video": "renders/c.mp4"}, "j")
+    assert "512, 640 or 768" in refused(build, "facefix", {**params, "canvas": 1024}, "j")
+    assert "re-draw" in refused(build, "facefix", {**params, "denoise": 1}, "j")
+    assert "face size fade" in refused(build, "facefix", {**params, "full_fix_below_px": 200, "no_fix_above_px": 180}, "j")
+    assert state()["facefix"]["ready"] and state()["facefix"]["canvas"] == 512
+    picks = lambda c: [c[i + 1] for i, x in enumerate(c) if x == "--select"]
+    assert picks(command) == ["largest_face"]                   # one face: the largest
+    (home / "uploads/b.png").write_bytes(b"x")
+    two = {"video": "renders/c.mp4", "faces": [{"image": "uploads/a.png"}, {"image": "uploads/b.png"}]}
+    command, _, outputs = build("facefix", two, "j7")              # two: left to right, a pass each, chained
+    assert [command[i + 1].rsplit("/", 1)[-1] for i, x in enumerate(command) if x == "--face"] == ["a.png", "b.png"]
+    assert picks(command) == ["left_most", "right_most"]
+    assert [Path(o).name for o in outputs] == ["j7.mp4", "face_crops.mp4", "face2_crops.mp4"]
+    command, _, _ = build("facefix", {**two, "faces": [{"image": "uploads/a.png", "which": "right"}, {"image": "uploads/b.png", "which": "largest"}]}, "j8")
+    assert picks(command) == ["right_most", "largest_face"]
+    assert "different face" in refused(build, "facefix", {**two, "faces": [{"image": "uploads/a.png", "which": "left"}, {"image": "uploads/b.png", "which": "left"}]}, "j")
+    assert "at most 4" in refused(build, "facefix", {**two, "faces": [{"image": "uploads/a.png"}] * 5}, "j")
+    assert "which face" in refused(build, "facefix", {**two, "faces": [{"image": "uploads/a.png", "which": "tallest"}]}, "j")
+    assert "not a picture" in refused(build, "facefix", {**two, "faces": [{"image": "renders/c.mp4"}]}, "j")
+    (Path(os.environ["PREFIX"]) / "face-site/ultralytics").rmdir()   # the face detector's packages, outside the venv
+    assert "setup-workflows.sh" in state()["facefix"]["why"]
+
+
+def test_facefix_graph_fades_the_stitch_on_large_faces(monkeypatch):
+    from types import SimpleNamespace
+    sys.path.insert(0, str(PACK / "spark"))
+    import spark_workflows as sw
+
+    monkeypatch.setattr(sw.sg, "upload", lambda path: path)
+    args = SimpleNamespace(crop_factor=2.5, canvas=768, full_fix_below_px=110, no_fix_above_px=180,
+                           prompt="", seed=1, keep="")
+    graph = {}
+    sw.face_pass(graph, 1, ["7", 0], "face.png", "largest_face", args, ["25", 0], restore=False)
+    assert graph["143"]["class_type"] == "PixelAIH3FaceSizeFade"
+    assert graph["143"]["inputs"]["transform"] == ["108", 1]
+    assert graph["134"]["inputs"]["transform"] == ["143", 0]
 
 
 def test_the_actions_run_on_character_swap_s_int8_ref2va_when_the_bf16_file_is_not_there(monkeypatch):
@@ -136,7 +235,9 @@ def test_not_installed_and_mac():
     (home / "loras/turnaround.mlx.safetensors").write_bytes(b"x")
     command, env, _ = build("turnaround", {"image": "uploads/a.png", "prompt": "turn <Picture 1> round"}, "j")
     assert env["TURNAROUND_LORA"].endswith("turnaround.mlx.safetensors") and env["PROMPT"] == "turn <Picture 1> round" and "PREFIX" not in env
-    assert all("oneshot-setup.sh --" in one["why"] for kind, one in state().items() if kind not in ("turnaround", "hlg")) and state()["turnaround"]["ready"]
+    assert all("oneshot-setup.sh --" in one["why"] for kind, one in state().items() if kind not in ("turnaround", "hlg", "facefix", "h3sheet")) and state()["turnaround"]["ready"]
+    assert "Linux ComfyUI" in state()["h3sheet"]["why"]
+    assert "Linux machine or DGX Spark" in state()["facefix"]["why"]   # not wired on a Mac's ComfyUI
     assert "oneshot-setup.sh --upscale" in refused(build, "upscale", {"video": "renders/c.mp4"}, "j")
     assert "oneshot-setup.sh --remove" in refused(build, "mask", {"video": "renders/c.mp4", "person": "x"}, "j")
     _, _, _, _, state = studio()
@@ -280,3 +381,69 @@ def test_an_action_starts_from_an_empty_server_after_another_kind_of_job(monkeyp
         W.server("turnaround")
         assert bool(stops) == restarted, last
     assert len(released) == 5  # on a Spark the model files' page cache is given back before every action loads
+
+
+def test_a_file_from_the_scratch_folder_is_kept_across_file_systems(tmp_path, monkeypatch):
+    """Find a person works in the system's temporary folder, which is a file system of its own on Fedora (a tmpfs
+    /tmp): a rename from there into the studio's folder fails with EXDEV, and the mask was lost with the job."""
+
+    import errno
+
+    sys.path.insert(0, str(PACK / "spark"))
+    import spark_workflows as sw
+
+    def other_device(*_a, **_k):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    made, kept = tmp_path / "scratch" / "green.mp4", tmp_path / "masks" / "person_mask.mp4"
+    made.parent.mkdir(); kept.parent.mkdir()
+    made.write_bytes(b"mask")
+    monkeypatch.setattr(os, "rename", other_device)
+    sw.deliver(made, str(kept))
+    assert kept.read_bytes() == b"mask" and not made.exists()
+
+
+def test_the_actions_load_the_text_encoder_a_small_card_kept(monkeypatch):
+    """Use ComfyUI's listed complete H3 encoder, even if the model-folder link is missing."""
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "spark"))
+    import spark_workflows as W
+
+    regular, kept = W.sg.H3_TEXT, "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+    tail = "qwen3vl_32b_minimax_h3_generation_tail_50_63_int8_convrot.safetensors"
+    monkeypatch.setattr(W.sg, "default_text_encoder", lambda: "regular", raising=False)
+    for have, chosen in (([regular, kept], regular), ([kept], kept), ([f"H3/{kept}"], f"H3/{kept}"),
+                         ([tail, kept], kept)):
+        monkeypatch.setattr(W, "listed", lambda loader, field, have=have: have)
+        assert W.text_encoder() == chosen
+    monkeypatch.setattr(W, "listed", lambda loader, field: [tail])
+    try:
+        W.text_encoder()
+    except SystemExit as error:
+        assert "complete MiniMax H3 text encoder" in str(error)
+    else:
+        assert False, "a partial encoder must be refused before ComfyUI gets the graph"
+
+def test_turnaround_uses_readable_vae_when_fp16_link_is_broken(tmp_path, monkeypatch):
+    """ComfyUI may list a dead symlink, then reject it when the render starts."""
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "spark"))
+    import spark_workflows as W
+
+    folder = tmp_path / "FastH3-Comfy" / "vae"
+    folder.mkdir(parents=True)
+    (folder / "minimax_h3_video_vae_fp16.safetensors").symlink_to(tmp_path / "missing-fp16.safetensors")
+    (folder / "minimax_h3_video_vae_int8_convrot.safetensors").write_bytes(b"readable")
+    monkeypatch.setattr(W.sg, "MODELS", tmp_path)
+    monkeypatch.setattr(W.sg, "PREFIX", tmp_path / "prefix")
+    monkeypatch.delenv("SPARK_VAE", raising=False)
+    monkeypatch.setattr(W, "listed", lambda loader, field: [
+        "minimax_h3_video_vae_fp16.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors"])
+    assert W.still_vae() == "minimax_h3_video_vae_int8_convrot.safetensors"
+    monkeypatch.setenv("SPARK_VAE", "minimax_h3_video_vae_fp16.safetensors")
+    try:
+        W.still_vae()
+    except SystemExit as error:
+        assert "no readable VAE file" in str(error)
+    else:
+        assert False, "an explicit broken VAE must be refused before the render"

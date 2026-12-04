@@ -60,6 +60,10 @@ case "${1:-start}" in
       done
       export TF_H3_LIB="$PREFIX/tf-h3/libtf_h3.so"
     fi
+    # Optional Studio video path: release the H3 model after sampling and before VAE decode.
+    NODE="$PREFIX/ComfyUI/custom_nodes/studio_decode_cleanup"
+    mkdir -p "$NODE"
+    cp "$HERE/studio_decode_cleanup/__init__.py" "$NODE/__init__.py.$$" && mv -f "$NODE/__init__.py.$$" "$NODE/__init__.py"
     # two cards: MiniMax H3's bf16 transformer blocks from STUDIO_SPLIT_BLOCK on the second card (spark/gpus.py,
     # STUDIO_LAYER_SPLIT=on; off by default). Only with paired cards (STUDIO_GPUS): one card gets no extra node
     NODE="$PREFIX/ComfyUI/custom_nodes/studio_split_h3"
@@ -75,7 +79,23 @@ case "${1:-start}" in
       mkdir -p "$NODE"
       cp "$HERE/studio_mmaudio/__init__.py" "$NODE/__init__.py.$$" && mv -f "$NODE/__init__.py.$$" "$NODE/__init__.py"
     fi
+    # Fix faces: H3 FaceRefine's face detector (ultralytics and OpenCV), installed by spark/setup-workflows.sh into a
+    # folder of its own so the Studio's venv, which the app runs in too, keeps no OpenCV. Only this server sees it.
+    # YOLO_AUTOINSTALL=False: ultralytics would otherwise pip-install what it finds missing into that venv at run time
+    if [ -d "$PREFIX/face-site/ultralytics" ]; then
+      export PYTHONPATH="$PREFIX/face-site${PYTHONPATH:+:$PYTHONPATH}" YOLO_OFFLINE=1 YOLO_AUTOINSTALL=False
+    fi
     cd "$PREFIX/ComfyUI"
+    # A small card (--small, $PREFIX/small-card; STUDIO_SMALL_CARD=1|0 overrides) beside ~32 GB of RAM: ComfyUI's
+    # pinned memory takes half the RAM (15 GB on 31 GB), locked where neither the kernel nor the cache can reclaim
+    # it, so H3's text encoder and transformer met the guard's floor while loading and every clip was stopped.
+    # Unpinned, with the weights read from disk (page cache the kernel gives back), and ComfyUI's RAM cache letting
+    # go of a model 6 GB above the floor rather than at it.
+    SMALL="${STUDIO_SMALL_CARD:-}"
+    if [ -z "$SMALL" ]; then [ -f "$PREFIX/small-card" ] && SMALL=1 || SMALL=0; fi
+    if [ "$SMALL" = 1 ] && [ -z "${SPARK_COMFY_ARGS:-}" ]; then
+      SPARK_COMFY_ARGS="--use-ck-attention --disable-pinned-memory --fast-disk --cache-ram 6"
+    fi
     COMMAND=("$PREFIX/venv/bin/python" main.py --listen 127.0.0.1 --port "$PORT")
     if [ "${STUDIO_AUDIO3_CALIBRATION:-0}" = 1 ]; then
       [ -n "${STUDIO_AUDIO3_CHECK_OWNER:-}" ] || { echo "start audio calibration through scripts/check-spark-audio3.py" >&2; exit 1; }

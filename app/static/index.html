@@ -64,14 +64,17 @@ try { const a = JSON.parse(localStorage.getItem("studio-look") || "null"), c = d
 <script src="zoom.js"></script>  <!-- a picture shown larger -->
 <script src="trashbin.js"></script>  <!-- films in the trash, put back -->
 <script src="motion.js"></script>
+<script src="rea-video.js"></script>
 <script src="actions.js"></script>
 <script src="captions.js"></script>
 <script src="revise.js"></script>
 <script src="swap.js"></script>
+<script src="refmod.js"></script>
 <script src="train.js"></script>
 <script src="finish.js"></script>
 <script src="edit.js"></script>
 <script src="sparks.js"></script>
+<script src="builder.js"></script>
 <script src="voice.js"></script>
 <script src="music.js"></script>
 <script src="roughcut.js"></script>
@@ -84,6 +87,7 @@ try { const a = JSON.parse(localStorage.getItem("studio-look") || "null"), c = d
 <script src="nightshift.js"></script>
 <script src="rooms.js"></script>
 <script src="apps.js"></script>
+<script src="library-post.js"></script>
 <script src="addons.js"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});  // notifications (sw.js)</script>
 <script>
@@ -160,9 +164,9 @@ async function clearOut(body, ask) { if (ask && !confirm(ask + "\nFiles are move
   } catch (e) { toast(e.message); } await poll(); render(); }
 
 let S = null, jobs = [], tab = "Home", project = null;
-const TABS = ["Home", "Apps", "Story", "Image", "Video", "Previs", "Sound", "Edit", "Create", "Production", "Import", "Motion Previs", "Agent", "Voice", "Music", "Foley", "Editor", "Graphics", "Finish", "Cast & Places", "Director", "Motion graphics", "Night shift", "Library", "Looks", "Machine", "Models", "Sparks", "Brains", "Updates", "Tutorial", "Nodes", "Settings"];
+const TABS = ["Home", "Apps", "Story", "Image", "Video", "Previs", "Sound", "Edit", "Create", "Production", "Import", "Motion Previs", "Agent", "Voice", "Music", "Foley", "Editor", "Graphics", "Finish", "Prompt Builder", "Cast & Places", "Director", "Motion graphics", "Night shift", "Library", "Looks", "Machine", "Models", "Sparks", "Brains", "Updates", "Tutorial", "Nodes", "Settings"];
 const C = { step: 0, mode: "scout", preset: "draft", quality: "standard", seconds: 5, seed: 1, scene: "", action: "", camera: "",
-  dialogue: [], soundscape: "", music: "N/A", imagePrompt: "", image: null, scoutJob: null, prompt: "", job: null, count: 4, imageSize: "1344x768", imageJob: null, imageModel: "qwen", beats: "", cw: 864, ch: 480, steps: "", loras: [], textEncoder: "", lastImage: null, frames: null, retake: false, negations: [], negFor: null };
+  dialogue: [], soundscape: "", music: "N/A", imagePrompt: "", image: null, scoutJob: null, prompt: "", job: null, count: 4, imageSize: "1344x768", imageJob: null, imageModel: "qwen", beats: "", cw: 864, ch: 480, steps: "", loras: [], textEncoder: "", transformer: "", lastImage: null, frames: null, retake: false, negations: [], negFor: null };
 let LORAS = [];  // the LoRA hub's recipes, with whether each is installed here
 const field = (labelText, node) => el("div", {}, el("label", {}, labelText), node);
 // an optional name for the clip's folder (issue #293): shown only with Settings → Presets → "Suggest a title for a clip"
@@ -188,7 +192,7 @@ const media = (path, attrs = {}) => /\.(mp4|mov)$/i.test(path) ? el("video", { s
   : /\.(wav|mp3|m4a|aac|flac|ogg)$/i.test(path) ? el("audio", { src: file(path), controls: true, preload: "metadata", style: "width:100%", ...attrs }) : el("img", { src: file(path), loading: "lazy", ...attrs });
 
 const IMAGE_SIZES = { "1344x768": "1344x768 (16:9)", "1664x928": "1664x928 (16:9, larger)", "1024x1024": "1024x1024 (square)", "768x1344": "768x1344 (9:16)" };
-Object.assign(C, { goes: "video", start: "text", engine: "fasth3", passes: "8", h3quality: "standard", res: "480p", up: false, h3passes: "preset", refs: [], subjects: [], refPasses: "20", refVideos: [], video_subjects: [], refAudios: [], audio_notes: [], video_sound: false, motion: null });
+Object.assign(C, { goes: "video", start: "text", engine: "fasth3", passes: "8", h3quality: "standard", res: "480p", up: false, h3passes: "preset", refs: [], subjects: [], refmods: [], refPasses: "20", refVideos: [], video_subjects: [], refAudios: [], audio_notes: [], video_sound: false, motion: null, decodeUnload: false });
 const ENGINES = { fasth3: "FastH3 (FastVideo, sparse attention): fastest", h3: "MiniMax H3 (Turbo adapter or full 20 steps)" };
 const RESOLUTIONS = { "480p": "480p · 864x480", "720p": "720p · 1280x720", draft: "Draft · 1344x768, generated at 672x384 with the 2x decoder",
   "2k": "2K · 2048x1152, generated at 1024x576 with the 2x decoder", native: "Native · 1344x768" };
@@ -273,35 +277,47 @@ const framesOf = o => Number(o.frames) || S.durations[o.seconds] || nearestFrame
 const lengthOf = o => o.frames ? { frames: Number(o.frames), seconds: Number(o.frames) / S.lengths.fps } : { seconds: Number(o.seconds) };
 const longestFor = o => (o.preset === "custom" ? S.lengths.custom : S.lengths.presets[o.preset]) || S.lengths.longest;
 function lengthPicker(obj, after, long = {}) { const L = S.lengths, own = !!obj.frames, most = longestFor(obj);
+  const totalSeconds = Object.keys(long).length ? el("label", { style: "display:block;margin-top:6px" }, "Total length in seconds",
+    el("input", { type: "number", min: 16, max: Math.max(...Object.keys(S.long || {}).map(Number), 1800), step: 1, value: Number(obj.seconds) > 15 ? obj.seconds : "", placeholder: "30 or more", "aria-label": "Total video length in seconds",
+      onchange: e => { const n = Math.max(16, Math.min(1800, Math.round(Number(e.target.value) || 30))); obj.frames = null; obj.seconds = n; if (after) after(); } })) : null;
   const pick = el("select", { "aria-label": "Clip length" }, [...Object.keys(S.durations).map(k => el("option", { value: k }, k + " s · " + exact(S.durations[k]))),
-    ...Object.entries(long).map(([k, v]) => el("option", { value: k }, v)), el("option", { value: "own" }, "Another length…")]);
+    ...Object.entries(long).map(([k, v]) => el("option", { value: k }, v)),
+    ...(!long[obj.seconds] && Number(obj.seconds) > 15 ? [el("option", { value: obj.seconds }, obj.seconds + " s · " + Math.ceil(obj.seconds / 15) + " scenes")] : []),
+    el("option", { value: "own" }, "Another length…")]);
   pick.value = own ? "own" : String(obj.seconds);
   pick.onchange = () => { if (pick.value === "own") { obj.frames = Math.min(framesOf(obj), most); obj.seconds = obj.frames / L.fps; } else { obj.frames = null; obj.seconds = Number(pick.value); } if (after) after(); };
-  if (!own) return pick;
+  if (!own) return el("div", {}, pick, totalSeconds);
   if (obj.frames > most) { obj.frames = most; obj.seconds = most / L.fps; }
   const slide = el("input", { type: "range", min: L.shortest, max: most, step: L.step, value: obj.frames, "aria-label": "Clip length in frames", style: "margin-top:6px" }), said = el("b", {}, exact(Number(obj.frames)));
   slide.oninput = () => { said.textContent = exact(Number(slide.value)); };
   slide.onchange = () => { obj.frames = Number(slide.value); obj.seconds = obj.frames / L.fps; if (after) after(); };
-  return el("div", {}, pick, slide, el("div", { class: "note" }, said, " · the model takes 17n + 5 frames: " + L.shortest + " to " + most + " here, " + L.step + " apart")); }
+  return el("div", {}, pick, slide, el("div", { class: "note" }, said, " · the model takes 17n + 5 frames: " + L.shortest + " to " + most + " here, " + L.step + " apart"), totalSeconds); }
 // the explicit controls decide the mode, the quality and the output preset the server understands
 function sync() {
   if (C.start === "refs" && !(S && S.ref2va)) C.start = "text";
   C.mode = C.goes === "image" ? "image" : C.goes === "edit" ? "edit" : { text: "t2v", scout: "scout", own: "i2v", refs: "r2v" }[C.start];
-  if (isRef() && isLong()) C.seconds = 15;
   if (!(S && S.ref2va_turbo)) C.refPasses = "20";
   // a custom count belongs to the chooser it was typed in: it does not follow into or out of reference clips
   if (C.wasRef !== undefined && C.wasRef !== isRef()) C.steps = "";
   C.wasRef = isRef();
   if (C.video_sound && (!C.refVideos.length || soundless().length)) C.video_sound = false;
   if (C.res === "sharp" && !(S && S.sharp)) C.res = "480p";
+  // a remade clip or an older setup may name a quality or size this machine does not offer (a Spark has only FastH3
+  // and the native sizes): fall back to ones it does, rather than have the job refused as "unknown preset or quality"
+  if (S && S.qualities && C.engine !== "fasth3" && !S.qualities[C.h3quality]) C.engine = "fasth3";
+  if (!["4", "8", "20"].includes(String(C.passes))) C.passes = "8";
   C.quality = C.engine === "fasth3" ? "fh" + C.passes : C.h3quality;
   if (!UPSCALED[C.res]) C.up = false;
   C.preset = UPSCALED[C.res] ? (C.up ? UPSCALED[C.res][0] : { "480p": "small", "720p": "p720" }[C.res]) : C.res;
+  if (S && S.presets && C.preset !== "custom" && !S.presets[C.preset]) {
+    C.res = S.presets.p720 && /2k|qhd|draft|native/.test(C.res) ? "720p" : "480p"; C.up = false;
+    C.preset = { "480p": "small", "720p": "p720" }[C.res];
+  }
 }
 // the output: a preset, or a size typed in by hand
 const output = () => C.preset === "custom" ? { label: "Custom " + C.cw + "x" + C.ch, size: [Number(C.cw), Number(C.ch)] } : S.presets[C.preset];
 // what a job carries beyond the preset: the hand-set size and passes, and the text encoder
-const extras = () => ({ ...(C.preset === "custom" ? { width: Number(C.cw), height: Number(C.ch) } : {}), ...(String(C.steps).trim() ? { steps: Number(C.steps) } : {}), ...(lorasOf(C).length ? { loras: lorasOf(C) } : {}), ...(encoderOf() ? { text_encoder: encoderOf() } : {}) });
+const extras = () => ({ ...(C.preset === "custom" ? { width: Number(C.cw), height: Number(C.ch) } : {}), ...(String(C.steps).trim() ? { steps: Number(C.steps) } : {}), ...(lorasOf(C).length ? { loras: lorasOf(C) } : {}), ...(encoderOf() ? { text_encoder: encoderOf() } : {}), ...(modelOf() ? { transformer: modelOf() } : {}) });
 function changed() { sync(); C.prompt = ""; render(); }
 // one decision shown as cards: options are value -> [title, detail]
 // The picture model a prompt goes to (server.py IMAGE_MODELS): Qwen 2.1 Turbo on every install, FLUX3-K Fast and Full
@@ -311,6 +327,8 @@ const IMAGE_LABELS = { "sd-turbo": "SD-Turbo", qwen: "Qwen 2.1 Turbo", "qwen-ful
   "flux3k-fast": "FLUX3-K Fast", "flux3k-full": "FLUX3-K Full", "moss-image": "MOSS-Image", "h3-image": "MiniMax-H3-Image" };
 // MiniMax-H3-Image also makes large pictures: 2048 a side, in its 6 steps (the other models keep the four sizes)
 const H3IMAGE_SIZES = { "1152x2048": ["9:16 large", "1152 × 2048"], "2048x1152": ["16:9 very large", "2048 × 1152"], "2048x2048": ["Square large", "2048 × 2048"] };
+// its template's 4 MP and 16 MP sizes (it works from about 4 to 20 MP, best near 16): a DGX Spark's or a card's, not measured on a Mac
+const H3IMAGE_LARGE = { "2720x1536": ["16:9 · 4 MP", "2720 × 1536"], "5472x3072": ["16:9 · 16 MP", "5472 × 3072, the model's best"], "4096x4096": ["Square · 16 MP", "4096 × 4096"], "1536x2720": ["9:16 · 4 MP", "1536 × 2720"], "3072x5472": ["9:16 · 16 MP", "3072 × 5472"] };
 const imageModels = () => {
   const available = (S.image_models || []).map(m => typeof m === "string" ? m : m.id);
   const catalog = S.image_model_options || S.windows_runtime?.image_models;
@@ -435,6 +453,9 @@ function sharpCreate() { if (isRef()) C.start = "text";
 /* ---------- Keys and Wasserman LoRA Hub ---------- */
 // what a job carries: the picked LoRAs that are installed on this machine
 // another text encoder file found on this machine, picked by its file name ("" is the model's own)
+// other video model files visible to the Studio's ComfyUI, filtered to the kind of clip being made
+const modelsFor = () => (S && S.transformers || []).filter(t => t.for === (isRef() ? "references" : "frames")).map(t => t.file);
+const modelOf = () => modelsFor().includes(C.transformer) ? C.transformer : "";
 const encoderOf = () => C.textEncoder === "__own" ? String(C.textEncoderPath || "").trim() : (S && (S.text_encoders || []).includes(C.textEncoder)) ? C.textEncoder : "";
 const encoderName = f => f.split("/").pop().replace(/\.safetensors$/, "").replace(/^qwen3vl_32b_minimax_h3_/, "").replace(/[_-]+/g, " ");
 const lorasOf = obj => (obj.loras || []).filter(p => LORAS.some(r => r.id === p.id && r.installed));
@@ -581,13 +602,18 @@ function videoControls(after) {
       el("div", { class: "fit", style: "width:130px" }, el("label", {}, "Height"), typed(bind(C, "ch", el("input", { type: "number", step: 32, min: S.custom.sides[0], max: S.custom.sides[1] })), after)),
       el("div", { class: "note" }, "Multiples of 32, each side " + S.custom.sides[0] + " to " + S.custom.sides[1] + ", at most 1344 × 768 pixels in all. No time estimate for a custom size.")) : null,
     loraHub(C, () => { C.prompt = ""; }),
+    ...(modelsFor().length ? [el("div", {}, el("label", {}, "Video model"),
+      bind(C, "transformer", el("select", { "aria-label": "Video model" },
+        el("option", { value: "" }, isRef() ? "Regular · MiniMax H3 Ref2VA" : "Regular · FastH3"),
+        el("optgroup", { label: "Other models" }, modelsFor().map(f => el("option", { value: f }, encoderName(f))))), changed),
+      modelOf() ? el("div", { class: "note" }, "Another build of the video model on this machine, run on ComfyUI's own blocks. The Studio does not provide, check or measure it: no time or memory figure applies, a LoRA and the Turbo adapter do not go with it, and the file, its license and what you make with it are your own choice and responsibility.") : null)] : []),
     el("label", {}, "Text encoder"),
     choice(C, "textEncoder", { "": ["Regular", "MiniMax H3's own"], ...Object.fromEntries((S.text_encoders || []).map(f => [f, [encoderName(f), "a file in this machine's text_encoders folder"]])), "__own": ["Your own", "a text encoder file you choose"] }, changed, true),
     C.textEncoder === "__own" ? el("div", {}, bind(C, "textEncoderPath", el("input", { placeholder: S.platform === "spark" ? "name of a .safetensors file in ComfyUI's text_encoders folder" : "/path/to/your-text-encoder.safetensors" })),
       el("div", { class: "note" }, "Any MiniMax H3 text encoder file on this machine. The Studio does not provide, check or recommend it: the file, its license and what you make with it are your own choice and responsibility.")) : null,
     el("div", { class: "row" },
       !S.x2 ? null : el("div", {}, el("label", {}, "Upscale"), el("label", { class: "switch" }, two, el("span", {}, "2x upscale", el("small", {}, UPSCALED[C.res] ? "2x decoder → " + UPSCALED[C.res][1] + ", about 10 s more" : "already part of this output")))),
-      el("div", { class: "fit", style: "width:290px" }, el("label", {}, "Length"), lengthPicker(C, after, isRef() ? {} : Object.fromEntries(Object.entries(S.long).map(([k, v]) => [k, v + " · " + Math.ceil(k / 15) + " clips chained"])))),
+      el("div", { class: "fit", style: "width:290px" }, el("label", {}, "Length"), lengthPicker(C, after, Object.fromEntries(Object.entries(S.long).map(([k, v]) => [k, v + " · " + Math.ceil(k / 15) + (isRef() ? " scenes, same references" : " clips chained")])))),
       el("div", { class: "fit", style: "width:120px" }, el("label", {}, "Seed"), bind(C, "seed", el("input", { type: "number", min: 0 })))));
 }
 function summary(est) {
@@ -609,6 +635,10 @@ async function showEstimate(obj, node) { try { const r = await api("/api/estimat
   node.textContent = line;
   // a DGX Spark's memory guard (spark/memory_guard.py): said here, before the clip is queued, with what fits
   if (r.memory && r.memory.fits === false) put(node, el("div", { class: "tip", style: "margin-top:6px" }, el("b", {}, "This clip will be refused: memory" + (r.worker ? " on " + estimateWorkerName(r) : "")), el("div", {}, r.memory.reason || "It does not fit the selected worker's available memory.")));
+  // a small card (the guard warns there, it does not refuse): the figure is a DGX Spark's unified-memory peak, not
+  // this card's; ComfyUI streams the weights through system RAM, so the card's own memory is not what fills
+  else if (r.memory && r.memory.warning && typeof cardFace === "function" && cardFace()) put(node, el("span", { title: "Measured on a DGX Spark, where one pool holds everything: about " + Math.round((r.memory.need_mb || 0) / 1000) + " GB at its peak. On this GPU, ComfyUI keeps the weights in system RAM and streams them to the card, so that figure is not this card's. A clip that really runs out of memory fails on its own." },
+    (line ? " · " : "") + "streams from system RAM on this GPU (slower; larger sizes and longer clips may run out)"));
   else if (r.memory && r.memory.need_mb) put(node, el("span", { title: "Estimated from measured peaks; the server is stopped if the machine runs low all the same." }, (line ? " · " : "") + "about " + Math.round(r.memory.need_mb / 1000) + " GB of " + (r.worker ? estimateWorkerName(r) + "'s available memory" : typeof cardFace === "function" && cardFace() ? "this GPU's memory" : "this machine's memory"))); } catch { node.textContent = ""; } }
 
 /* ---------- Motion reference: Motion Previs on <Video 1> of a reference clip ---------- */
@@ -721,13 +751,104 @@ function useMotionReference(ref, pack) {
 }
 
 /* ---------- Create ---------- */
+// step 3: the spoken lines of an uploaded or pasted prompt or script become Voice / Line rows (app/script_lines.py),
+// added after the ones already there; the words are kept as written and every row stays editable by hand
+// sound: also take the prompt's soundscape and music (a tick box, on unless the user leaves it off; kept in the browser)
+const IMPORT = { text: "", open: false, sound: (() => { try { return localStorage.getItem("import-sound") !== "0"; } catch { return true; } })() };
+async function takeLines(text) { try {
+    const r = await api("/api/dialogue/extract", { text });
+    const sound = IMPORT.sound && (r.soundscape || r.music);
+    if (!r.dialogue.length && !sound) return toast("No spoken lines" + (IMPORT.sound ? ", soundscape or music" : "") + " found in it");
+    C.dialogue = C.dialogue.filter(d => (d.text || "").trim()).concat(r.dialogue);
+    // with the box ticked the prompt's own soundscape and music replace what the fields held
+    const also = [];
+    if (IMPORT.sound && r.soundscape) { C.soundscape = r.soundscape; also.push("soundscape"); }
+    if (IMPORT.sound && r.music) { C.music = r.music; also.push("music"); }
+    // the length goes into step 1: the one the text gives, else a guess from the words of all the lines
+    const want = r.seconds || spokenSeconds(), clipped = isRef() && want > 15;
+    if (C.goes !== "image" && C.goes !== "edit") { C.seconds = fitLength(want); C.frames = null; sync(); }
+    C.prompt = ""; C.parts = null; IMPORT.text = ""; IMPORT.open = false; render();
+    toast((r.dialogue.length ? r.dialogue.length + " line" + (r.dialogue.length === 1 ? "" : "s") : "No lines") + " added" + (also.length ? ", and the " + also.join(" and ") : "") + "; length " + (S.long[C.seconds] || C.seconds + " s") + (r.seconds ? " (as the text says)" : " (from the words)") + (clipped ? ", 15 s at most with references" : "") + ": check the voices");
+  } catch (e) { toast(e.message); } }
+function importLines() {
+  const area = bind(IMPORT, "text", el("textarea", { style: "min-height:110px", placeholder: "Paste a prompt or a script here, or upload a file. Lines in MiniMax H3's <d> tags, a screenplay (NAME, then the line), “Name: line” or quoted speech (she says, \"…\") are found." }));
+  const take = takeLines;
+  const up = el("input", { type: "file", accept: ".txt,.md,.fountain,.text,.prompt,text/plain", onchange: async () => { const f = up.files[0]; if (!f) return;
+    if (f.size > 1e6) { up.value = ""; return toast("That file is over 1 MB: upload the prompt or the scene, not a whole folder of text"); }
+    try { const text = await f.text(); up.value = ""; IMPORT.text = text; IMPORT.open = true; render(); await take(text); }
+    catch (e) { up.value = ""; toast("Could not read that text file: " + e.message); } } });
+  const box = el("details", { class: "seg", style: "margin:10px 0" }, el("summary", { style: "cursor:pointer" }, el("b", {}, "Take the lines from a prompt or script"), " · upload or paste one; or add lines by hand below"),
+    el("div", { class: "row", style: "margin-top:8px" }, field("Upload a prompt or script (.txt, .md, .fountain)", up)), area,
+    el("label", { class: "check", style: "display:flex;gap:6px;align-items:center;margin-top:6px" },
+      bind(IMPORT, "sound", el("input", { type: "checkbox", style: "width:auto" }), () => { try { localStorage.setItem("import-sound", IMPORT.sound ? "1" : "0"); } catch {} }),
+      el("span", {}, "Also take its soundscape and music (they replace what the two boxes below hold; untick to keep yours)")),
+    el("div", { class: "row", style: "margin-top:8px" }, el("button", { class: "fit", onclick: () => IMPORT.text.trim() ? take(IMPORT.text) : toast("Paste a prompt or a script first") }, "Take out the lines"), el("span")));
+  if (IMPORT.open) box.open = true;
+  box.addEventListener("toggle", () => { IMPORT.open = box.open; });
+  return box;
+}
+// how long the lines take to say: about 2.5 words a second spoken, 1.5 sung, and a second of room around each line.
+// A rough guide for the length, never a measurement; the user picks the length in step 1.
+const spokenLines = () => C.dialogue.filter(d => (d.text || "").trim());
+const lineSeconds = d => (d.text || "").trim().split(/\s+/).filter(Boolean).length / (d.sung ? 1.5 : 2.5) + 1;
+const spokenSeconds = () => { const lines = spokenLines(); return lines.length ? 1 + lines.reduce((a, d) => a + lineSeconds(d), 0) : 0; };
+// the shortest length on offer that holds `sec`: a clip length up to 15 s, else a long video's (chained clips)
+const fitLength = sec => { const short = Object.keys(S.durations).map(Number).sort((a, b) => a - b), long = Object.keys(S.long || {}).map(Number).sort((a, b) => a - b);
+  return sec <= 15 || !long.length ? (short.find(d => d >= sec) || short.at(-1)) : (long.find(d => d >= sec) || long.at(-1)); };
+// a long video renders 15 s parts one after another (server.plan): the lines go to the parts in order, as many as fit
+// in each, so no part says them all again; what does not fit stays in the last part
+const partCount = () => Math.ceil(Number(C.seconds) / 15);
+function lineParts() { const n = partCount(), parts = Array.from({ length: n }, () => []); let at = 0, used = 0;
+  for (const d of spokenLines()) { const t = lineSeconds(d); if (used && used + t > 14 && at < n - 1) { at++; used = 0; } parts[at].push(d); used += t; }
+  return parts; }
+const splitLines = () => isLong() && spokenLines().length > 0;
+// the lines run over one clip: one long video with the lines split between its clips, or every line in one 15 s clip
+function lengthChoice() { const need = spokenSeconds(); if (need <= 15 || C.goes === "image" || C.goes === "edit") return null;
+  const long = fitLength(need), on = isLong() ? "chain" : "one", set = sec => { C.seconds = sec; C.frames = null; C.parts = null; C.prompt = ""; sync(); render(); };
+  return el("div", { class: "seg", style: "margin:10px 0" }, el("div", { class: "note" }, "The lines take about " + Math.round(need) + " s to say (a guess from their words), longer than one clip (15 s)."),
+    el("div", { class: "choice", role: "radiogroup" },
+      el("button", { type: "button", role: "radio", "aria-checked": String(on === "chain"), class: on === "chain" ? "on" : "", onclick: () => set(isLong() ? C.seconds : long) },
+        el("b", {}, "Split into " + (isLong() ? partCount() : Math.ceil(long / 15)) + (isRef() ? " scenes" : " clips") + ", one video"), el("span", {}, (S.long[isLong() ? C.seconds : long] || long + " s") + (isRef() ? ": the references are used in every scene, then the scenes are joined" : ": the lines are shared out between the clips, each clip opens on the last frame of the one before, then they are joined"))),
+      el("button", { type: "button", role: "radio", "aria-checked": String(on === "one"), class: on === "one" ? "on" : "", onclick: () => set(15) },
+        el("b", {}, "One 15 s clip"), el("span", {}, "every line in one clip: they may come out rushed or cut off"))),
+    isLong() ? el("div", { class: "note" }, lineParts().map((part, i) => "Clip " + (i + 1) + ": " + (part.length ? part.length + " line" + (part.length === 1 ? "" : "s") : "no lines")).join(" · ")) : null); }
 const STEPS = ["1. Intent / Mode", "2. First frame", "3. Words / Sound", "4. Review prompt", "5. Render"];
-const C_TEXT = { scene: "", action: "", camera: "", dialogue: [], soundscape: "", music: "N/A", imagePrompt: "", prompt: "", beats: "" }, C_NOTES = { subjects: "refs", video_subjects: "refVideos", audio_notes: "refAudios" };
+const C_TEXT = { scene: "", action: "", camera: "", dialogue: [], soundscape: "", music: "N/A", imagePrompt: "", prompt: "", kept: "", keptLines: "", keptSig: "", beats: "" }, C_NOTES = { subjects: "refs", video_subjects: "refVideos", audio_notes: "refAudios" };
 function clearAllCreate() { const keys = [...Object.keys(C_TEXT), ...Object.keys(C_NOTES)], was = JSON.parse(JSON.stringify(Object.fromEntries(keys.map(k => [k, C[k]]))));
   const empty = { ...JSON.parse(JSON.stringify(C_TEXT)), ...Object.fromEntries(Object.entries(C_NOTES).map(([k, of]) => [k, C[of].map(() => "")])) };
   if (JSON.stringify(was) === JSON.stringify(empty)) return toast("Nothing to clear here");
   Object.assign(C, empty); CLEARED = { key: "create-all", model: () => Object.assign(C, was) }; render(); undoToast("Every prompt field of this clip is empty."); }
+// A remade clip's prompt is kept as it was (rea-video.js reaRemake), so the lines added in step 3 are composed on their
+// own, in the same form the wizard writes them, and put at the end of its shot; edited lines replace the ones put there
+const keptSig = () => JSON.stringify((C.dialogue || []).filter(l => (l.text || "").trim()));
+const keptStale = () => !!C.kept && keptSig() !== (C.keptSig || "[]");
+// `text` (a kept prompt without lines put in) with `lines` composed and put at the end of its shot
+async function keptWith(text, lines, length) {
+  if (!lines.length) return { text, add: "" };
+  const r = await api("/api/compose", { fields: { ...C, dialogue: lines, scene: "", action: "", camera: "", soundscape: "", music: "N/A", motion: null },
+    first_frame: !noFrame(), last_frame: !!lastOf(), ...length, references: isRef() ? Math.max(C.refs.length, refMedia() ? 0 : 1) : 0, referenced: isRef(), loras: [] });
+  const add = ((r.prompt.match(/\[Shot 1\] (.*)/) || [])[1] || "").trim();
+  text = text.replace(/ ?Mouths stay closed\./g, "").replace(/(overall_soundscape:[\s\S]*?)Only ambient sound is heard\./, "$1After the spoken lines only ambient sound is heard.");
+  const shot = text.match(/(detailed_description:|integrated_multimodal_description:)[\s\S]*?(?=\n\noverall_soundscape:|$)/);
+  if (shot) text = text.slice(0, shot.index + shot[0].length).replace(/\s+$/, "") + " " + add + text.slice(shot.index + shot[0].length);
+  else text = text.replace(/\s+$/, "") + "\n\n" + (isRef() ? "detailed_description:\n[Shot 1] " : "integrated_multimodal_description: [Shot 1] ") + add;
+  return { text, add };
+}
+const keptBase = () => C.keptLines ? C.kept.replace(" " + C.keptLines, "").replace(C.keptLines, "") : C.kept;
+// a kept prompt without its spoken lines, so a clip of a long video says only its own share of them
+const keptUnspoken = () => keptBase().replace(/[^.!?\n]*<d>[\s\S]*?<\/d>\s*/g, "").replace(/ ?Mouth movements follow the words\.[^\n]*?until the end of the clip\./g, "").replace(/[ \t]+\n/g, "\n");
+async function mergeKeptLines() {
+  if (!keptStale()) return;
+  let text = C.prompt || C.kept;
+  if (C.keptLines) text = text.replace(" " + C.keptLines, "").replace(C.keptLines, "");
+  const got = await keptWith(text, JSON.parse(keptSig()), lengthOf(C));
+  Object.assign(C, { prompt: got.text, kept: got.text, keptLines: got.add, keptSig: keptSig() });
+}
 function viewCreate() {
+  // a remade clip's own prompt (rea-video.js reaRemake) stays when a size, pass count or reference changes: those
+  // clear C.prompt so the prompt is composed again, and a remake has no fields to compose it from
+  if (C.kept && !C.prompt) C.prompt = C.kept;
+  if (C.step >= 3 && keptStale()) (C.parts = null, mergeKeptLines()).then(render).catch(e => toast(e.message));
   const body = el("div");
   const steps = el("div", { class: "steps" }, STEPS.map((name, i) => el("button", { class: i === C.step ? "on" : "", onclick: () => { C.step = i; render(); } }, i === 1 && isRef() ? "2. " + refWord() : name)));
   const next = el("div", { class: "row", style: "margin-top:14px" }, el("button", { class: "fit", disabled: C.step === 0, onclick: () => { C.step--; render(); } }, "Back"),
@@ -747,7 +868,7 @@ function viewCreate() {
     }
     const allowedSizes = Object.fromEntries(scopes.map(scope => [scope.width + "x" + scope.height,
       [scope.title || "Verified size", scope.width + " × " + scope.height]]));
-    if (H3IMAGE_SIZES[C.imageSize] && imageModel() !== "h3-image") C.imageSize = "1344x768";  // a large size is MiniMax-H3-Image's
+    if ((H3IMAGE_SIZES[C.imageSize] || H3IMAGE_LARGE[C.imageSize]) && imageModel() !== "h3-image") C.imageSize = "1344x768";  // a large size is MiniMax-H3-Image's
     const size = draft ? "512x512" : checked ? allowedSizes[C.imageSize] ? C.imageSize : Object.keys(allowedSizes).at(-1)
       : C.imageSize === "512x512" ? "1344x768" : C.imageSize;
     if (checked) C.imageSize = size;
@@ -756,14 +877,14 @@ function viewCreate() {
     const maxCount = checked ? Math.max(...scopes.filter(scope => scope.width === w && scope.height === h).map(scope => scope.count)) : draft ? 6 : 12;
     put(body, el("h2", {}, "The picture"), goes, picture, imageModelPick(),
       el("label", {}, "Size"), choice(draft ? { imageSize: size } : C, "imageSize", draft ? { "512x512": ["Storyboard draft", "512 × 512 square"] } : checked ? allowedSizes
-        : { "1344x768": ["16:9", "1344 × 768"], "1664x928": ["16:9 large", "1664 × 928"], "1024x1024": ["Square", "1024 × 1024"], "768x1344": ["9:16", "768 × 1344"], ...(imageModel() === "h3-image" ? H3IMAGE_SIZES : {}) },
+        : { "1344x768": ["16:9", "1344 × 768"], "1664x928": ["16:9 large", "1664 × 928"], "1024x1024": ["Square", "1024 × 1024"], "768x1344": ["9:16", "768 × 1344"], ...(imageModel() === "h3-image" ? { ...H3IMAGE_SIZES, ...(S.platform === "spark" ? H3IMAGE_LARGE : {}) } : {}) },
         () => { if (checked) C.count = 1; render(); }, true),
       el("div", { class: "row" },
         el("div", { class: "fit", style: "width:120px" }, el("label", {}, "How many"), bind(C, "count", el("input", { type: "number", min: 1, max: maxCount }))),
         el("div", { class: "fit", style: "width:110px" }, el("label", {}, "Seed"), bind(C, "seed", el("input", { type: "number", min: 0 })))),
       el("div", { class: "note" }, (imageModel() === "qwen" ? "Each image takes a few seconds after the model loads"
         : imageModel() === "moss-image" ? "MOSS-Image takes your prompt as written, about 45 s an image at 1344 × 768 once loaded; put the words to be lettered in quotes"
-        : imageModel() === "h3-image" ? "MiniMax-H3-Image takes your prompt as written: about 4 s an image at 1344 × 768 once loaded, 9 s at 1152 × 2048 and 18 s at 2048 × 2048 on a DGX Spark (16 s, 21 s and 28 s on a Mac Studio M5 Ultra); put the words to be lettered in quotes"
+        : imageModel() === "h3-image" ? "MiniMax-H3-Image takes your prompt as written: about 4 s an image at 1344 × 768 once loaded, 9 s at 1152 × 2048 and 18 s at 2048 × 2048 on a DGX Spark (16 s, 21 s and 28 s on a Mac Studio M5 Ultra); put the words to be lettered in quotes" + (S.platform === "spark" ? ". The 4 MP and 16 MP sizes are its template's own; it is softer below 4 MP" : "")
         : "FLUX3-K writes a full scene description from your prompt first (5 to 20 s, once for all the images), then makes each image: Fast about 10 to 15 s, Full about a minute") + "; seeds count up from the one given."),
       el("div", { class: "row", style: "margin-top:10px" }, el("button", { class: "hot fit", disabled: !!imageModelWhy(), title: imageModelWhy(), onclick: async () => { try { if (!C.scene.trim()) throw new Error("describe the picture first");
         if (imageModelWhy()) throw new Error(imageModelWhy());
@@ -781,7 +902,7 @@ function viewCreate() {
       el("label", {}, "The clip starts from"), choice(C, "start", { text: ["Text only", "no first frame"], scout: ["A scout image", "make several with " + imageModels().map(m => m.label).join(" or ") + ", pick one"], own: ["Your own image", "upload a picture"],
         ...(S.ref2va ? { refs: S.ref_media ? ["References", "pictures, videos or audio: keep a face, a motion or a voice"] : ["Reference pictures", "keep a face or a thing, in a new scene"] } : {}) }, changed),
       isRef() ? el("div", { class: "note", style: "margin:8px 0" }, "You add them on the next screen: ", el("a", { href: "#", onclick: e => { e.preventDefault(); C.step = 1; render(); } }, "2. " + refWord()), ".") : null,
-      videoControls(() => { render(); }), summary(est), picture,
+      videoControls(() => { render(); }), lengthChoice(), summary(est), picture,
       field("What happens to the characters inside the scene / clip", bind(C, "action", el("textarea", { placeholder: "He lifts the loaf with both hands, sets it down, looks at the camera and smiles." }))),
       field("Camera (optional)", bind(C, "camera", el("input", { placeholder: "The camera slowly pushes in throughout the single continuous shot." }))),
       isLong() ? field("Story beats (optional): one line per 15 s clip, in order; the last line holds for the rest", bind(C, "beats", el("textarea", { placeholder: "He rides down the chute.\nHe stops at the river and looks back.\nHe wades across carrying the bike." }))) : null,
@@ -813,6 +934,7 @@ function viewCreate() {
         C.refs.length ? el("div", { class: "grid", style: "margin-top:10px" }, C.refs.map((p, i) => el("div", { class: "tile on" }, media(p),
           el("div", { class: "cap" }, "<Picture " + (i + 1) + ">", drop(C.refs, C.subjects, i)),
           bind(C.subjects, i, el("input", { placeholder: "who or what this is: the woman with red hair" }), () => { C.prompt = ""; })))) : null,
+        typeof rfmClipPanel === "function" ? rfmClipPanel() : null,
         S.ref_media ? [
           el("h3", { style: "margin-top:18px" }, "Reference videos"),
           el("div", { class: "note" }, "Up to " + S.reference_video_limit + " clips (mp4 or mov), each 2 to 15 seconds and 15 seconds in all: <Video 1>, <Video 2>, … A video carries a subject and how it moves. It is read up to the clip's own length. Every second of it adds work to each pass: a 5 second reference about " + (S.platform === "spark" ? "doubles" : "triples") + " the time of a 5 second clip."),
@@ -856,48 +978,84 @@ function viewCreate() {
     }
   } else if (C.step === 2) {
     put(body, el("h2", {}, "Words and sound"), el("div", { class: "note" }, "Spoken or sung lines are written into the prompt exactly. Leave empty for a clip with no speech."),
+      importLines(),
       C.dialogue.map((line, i) => el("div", { class: "seg" }, el("div", { class: "row" }, field("Voice", bind(line, "voice", el("input", { placeholder: "a calm, slightly raspy male voice" }))),
         keep(el("div", { class: "fit", style: "width:120px" }, el("label", {}, "Language"), bind(line, "language", el("input")))),
-        isRef() && refPeople() > 1 ? el("div", { class: "fit", style: "width:140px" }, el("label", {}, "Speaker"), select(line, "subject", Object.fromEntries(Array.from({ length: refPeople() }, (_, k) => [k + 1, "<Subject " + (k + 1) + ">"])), () => { C.prompt = ""; })) : null,
+        // a reference video often holds several people and no pictures name them: the speaker is picked here, and
+        // a name for them goes beside it (server.compose_references defines a subject for each)
+        isRef() && (refPeople() > 1 || C.refVideos.length || C.dialogue.length > 1) ? el("div", { class: "fit", style: "width:140px" }, el("label", {}, "Speaker"), select(line, "subject", Object.fromEntries(Array.from({ length: Math.max(refPeople(), C.refVideos.length ? 4 : Math.min(4, C.dialogue.length)) }, (_, k) => [k + 1, "<Subject " + (k + 1) + ">"])), () => { C.prompt = ""; })) : null,
+        (isRef() && (C.refVideos.length || C.dialogue.length > 1)) || line.speaker ? el("div", { class: "fit", style: "width:200px" }, el("label", {}, "Who"), bind(line, "speaker", el("input", { placeholder: "the woman in the passenger seat" }), () => { C.prompt = ""; })) : null,
         el("label", { class: "check fit" }, bind(line, "sung", el("input", { type: "checkbox" })), el("span", {}, "sung")),
         el("button", { class: "small fit", onclick: () => { C.dialogue.splice(i, 1); render(); } }, "Remove")), field("Line", bind(line, "text", el("textarea", { style: "min-height:54px" }))))),
       el("button", { onclick: () => { C.dialogue.push({ voice: "", language: "English", text: "", sung: false }); render(); } }, "+ Add a line"),
+      lengthChoice(),
       field("Soundscape", bind(C, "soundscape", el("textarea", { placeholder: "Quiet bakery room tone and a low oven hum. A light ceramic tap as the loaf is set down." }))),
       field("Music (N/A for none)", bind(C, "music", el("input", { "data-clear-to": "N/A" }))));
+  } else if (C.step === 3 && splitLines()) {
+    // a long video with spoken lines: one prompt for each clip, each with its own share of the lines (lineParts)
+    const boxes = el("div");
+    const again = async () => { const parts = lineParts();
+      // a remade clip's own prompt (its scene, place and references) is each clip's, with that clip's share of the lines
+      if (C.kept) { const base = keptUnspoken(); C.parts = await Promise.all(parts.map(async lines => (await keptWith(base, lines, { seconds: 15 })).text));
+        C.prompt = C.parts[0]; render(); return; }
+      // each clip's action is its own story beat (one line per 15 s clip in step 1; the last holds for the rest): given
+      // the whole scene's action, a later clip acts the story out again from the start
+      const beats = (C.beats || "").split("\n").map(b => b.trim()).filter(Boolean);
+      C.parts = await Promise.all(parts.map(async (lines, i) => (await api("/api/compose", { fields: { ...C, dialogue: lines, ...(beats.length ? { action: beats[Math.min(i, beats.length - 1)] } : {}), motion: isRef() ? motionFields() : null }, first_frame: false, seconds: 15,
+        references: isRef() ? Math.max(C.refs.length, refMedia() ? 0 : 1) : 0, referenced: isRef(), loras: isRef() ? lorasOf(C) : [] })).prompt));
+      C.prompt = C.parts[0]; render(); };
+    if (!C.prompt || !C.parts || C.parts.length !== partCount()) again();
+    else C.parts.forEach((text, i) => { const area = el("textarea", { style: "min-height:180px;font-family:ui-monospace,monospace;font-size:13.5px", oninput: () => { C.parts[i] = area.value; if (!i) C.prompt = area.value; } });
+      area.value = text; put(boxes, field("Clip " + (i + 1) + " of " + C.parts.length + " · " + (i * 15) + " to " + Math.min(Number(C.seconds), (i + 1) * 15) + " s", area)); });
+    put(body, el("h2", {}, "Review the prompts"), el("div", { class: "note" }, "The lines are shared out between the " + partCount() + " clips of this video, so each clip says only its own. Each clip opens on the last frame of the one before. Edit them freely; “Rebuild” discards edits."), boxes,
+      el("div", { class: "row", style: "margin-top:8px" }, el("button", { class: "fit", onclick: () => { Object.assign(C, { kept: "", keptLines: "", keptSig: "" }); again(); } }, "Rebuild from steps 1–3"), el("span")));
   } else if (C.step === 3) {
-    const area = bind(C, "prompt", el("textarea", { style: "min-height:260px;font-family:ui-monospace,monospace;font-size:13.5px" }));
-    const again = async () => { const r = await api("/api/compose", { fields: { ...C, motion: isRef() ? motionFields() : null }, first_frame: !noFrame(), last_frame: !!lastOf(), ...lengthOf(C), references: isRef() ? Math.max(C.refs.length, refMedia() ? 0 : 1) : 0, referenced: isRef(), loras: isRef() ? lorasOf(C) : [] }); C.prompt = r.prompt; area.value = r.prompt; negShow(warned); };
+    // a prompt typed or pasted here is the person's own: kept through a change of length, settings or lines (as a
+    // remade clip's is), and shared out between the clips of a long video, until “Rebuild” discards it
+    const area = bind(C, "prompt", el("textarea", { style: "min-height:260px;font-family:ui-monospace,monospace;font-size:13.5px" }), () => {
+      if (!C.kept) Object.assign(C, { keptLines: "", keptSig: keptSig() }); C.kept = C.prompt; });
+    const again = async () => { C.kept = ""; C.keptLines = ""; C.keptSig = ""; const r = await api("/api/compose", { fields: { ...C, motion: isRef() ? motionFields() : null }, first_frame: !noFrame(), last_frame: !!lastOf(), ...lengthOf(C), references: isRef() ? Math.max(C.refs.length, refMedia() ? 0 : 1) : 0, referenced: isRef(), loras: isRef() ? lorasOf(C) : [] }); C.prompt = r.prompt; area.value = r.prompt; negShow(warned); };
     const warned = el("div"); area.addEventListener("change", () => negShow(warned));
+    // a prompt pasted here goes to the model as it is; when it holds spoken lines, offer to take them into step 3
+    const offer = el("div");
+    area.addEventListener("paste", () => setTimeout(async () => { try { const text = area.value, r = await api("/api/dialogue/extract", { text });
+      offer.replaceChildren(); if (!r.dialogue.length) return;
+      put(offer, el("div", { class: "note", style: "margin-top:6px" }, "This prompt has " + r.dialogue.length + " spoken line" + (r.dialogue.length === 1 ? "" : "s") + (r.seconds ? " and a length of " + r.seconds + " s" : "") + ". As it is, it goes to the model exactly as pasted. ",
+        el("button", { type: "button", class: "small", onclick: async () => { await takeLines(text); C.step = 2; render(); } }, "Take the lines into step 3 instead"))); } catch (e) { /* the box keeps the paste either way */ } }, 0));
     if (!C.prompt) again(); else negShow(warned);
-    put(body, el("h2", {}, "Review the prompt"), el("div", { class: "note" }, "This is what the video model receives, in MiniMax H3's own three-part format. Edit it freely; “Rebuild” discards edits."), area, warned,
+    put(body, el("h2", {}, "Review the prompt"), el("div", { class: "note" }, "This is what the video model receives, in MiniMax H3's own three-part format. Edit it freely; “Rebuild” discards edits. To have a prompt's spoken lines put into Voice / Line, paste it into step 3 (Take the lines from a prompt or script)."), area, offer, warned,
       el("div", { class: "row", style: "margin-top:8px" }, el("button", { class: "fit", onclick: again }, "Rebuild from steps 1–3"), el("span")));
   } else {
     const est = el("div", { class: "note" }); showEstimate(C, est);
     const job = C.job && jobs.find(j => j.id === C.job);
     const wants = loraWants();
-    const ready = C.prompt.trim() && (isRef() ? C.refs.length + C.refVideos.length > 0 : noFrame() || C.image) && !wants.length;
+    const ready = C.prompt.trim() && (!splitLines() || (C.parts && C.parts.length === partCount())) && (isRef() ? C.refs.length + C.refVideos.length + C.refmods.length > 0 : noFrame() || C.image) && !wants.length;
     put(body, el("h2", {}, "Render"), el("div", { class: "note" }, output().label + (String(C.steps).trim() && !isRef() ? " · " + C.steps + " passes (custom)" : "") + " · " + (isRef() ? "MiniMax H3 Ref2VA, " + refPassText() + ", " + [[C.refs.length, "picture"], [C.refVideos.length, "video"], [C.refAudios.length, "audio clip"]].filter(k => k[0]).map(k => k[0] + " reference " + k[1] + (k[0] === 1 ? "" : "s")).join(", ") + (motionFields() ? ", motion: " + MOTION_MODES[C.motion.mode][0].toLowerCase() + " from the " + MOTION_LAYERS[C.motion.layer][0].toLowerCase() + (C.motion.layer === "reference" ? "" : " layer") : "") : S.qualities[C.quality]) + " · " + (isLong() ? S.long[C.seconds] : exact(framesOf(C))) + (lastOf() ? " · ends on the last frame" : "") + " · seed " + C.seed), est,
       wants.map(w => el("div", { class: "note lorawant", style: "color:var(--warn)" }, el("b", {}, w.name + " needs: "), w.text + " ", el("button", { type: "button", class: "small", onclick: w.go }, w.label))),
       !ready ? el("div", { class: "note", style: "color:var(--warn)" }, C.prompt.trim() ? (isRef() ? (S.ref_media ? "Add a reference picture or video in step 2." : "Add a reference picture in step 2.") : "Pick or upload a first frame in step 2.") : "Open step 4 once to build the prompt.") : null,
       negNote(),
+      !isLong() && S.platform === "spark" ? el("label", { style: "display:flex;gap:6px;align-items:center;margin-top:8px", title: "Experimental on Linux CUDA: release H3 after sampling, before video and audio decoding. Studio's memory checks and floor still apply." },
+        bind(C, "decodeUnload", el("input", { type: "checkbox", style: "width:auto" })), "Release H3 before decode (experimental; may help a small GPU finish the clip)") : null,
       isLong() ? null : el("label", { style: "display:flex;gap:6px;align-items:center;margin-top:8px", title: "After the render the app looks at the clip (app/shot.py): does it open on its first frame and end on its last, and is there a cut inside it. The verdict is shown beside the clip either way." },
         bind(C, "retake", el("input", { type: "checkbox", style: "width:auto" })), "If the shot check fails (a keyframe not held, or a cut inside the shot), render it once more at the next seed. That is a second full render."),
       titleRow(),
       // how many Sparks this job may use, and what that means for it, before it is queued (sparks.js)
       el("div", { style: "margin-top:10px" }, sparksPick({ kind: isLong() ? "long" : "video", clips: 1, params: { loras: lorasOf(C), ...(isRef() ? { references: C.refs, reference_videos: C.refVideos, reference_audios: C.refAudios, ref_turbo: C.refPasses === "4" } : {}), ...(encoderOf() ? { text_encoder: encoderOf() } : {}) } })),
       el("div", { class: "row", style: "margin-top:10px" }, el("button", { class: "hot fit", disabled: !ready, onclick: async () => { try {
-        const base = { prompt: C.prompt, image: noFrame() ? null : C.image, ...(typeof prefs === "function" && !prefs().presets.qa_gate ? { qa: false } : {}), ...(lastOf() ? { last_image: lastOf() } : {}), preset: C.preset, quality: C.quality, seed: C.seed, ...extras(), ...(isRef() ? { references: C.refs, ref_turbo: C.refPasses === "4", ...(refMedia() ? { reference_videos: await motionVideos(), reference_audios: C.refAudios, reference_video_sound: C.video_sound, ...(motionFields() ? { motion: { pack: C.motion.pack, layer: C.motion.layer, mode: C.motion.mode, measured: C.motion.measured || null, free: motionFree() }, pace: C.motion.pace || "auto", silent: paceOf(C.motion) === "flow" && !musicNamed() } : {}) } : {}) } : {}) };
+        await mergeKeptLines();
+        const base = { prompt: C.prompt, image: noFrame() ? null : C.image, ...(typeof prefs === "function" && !prefs().presets.qa_gate ? { qa: false } : {}), ...(lastOf() ? { last_image: lastOf() } : {}), preset: C.preset, quality: C.quality, seed: C.seed, ...(C.decodeUnload && !isLong() ? { decode_unload: true } : {}), ...extras(), ...(isRef() ? { references: C.refs, ref_turbo: C.refPasses === "4", ...(C.refmods.length ? { refmods: C.refmods.map(m => ({ name: m.name, strength: Number(m.strength) || 1 })) } : {}), ...(refMedia() ? { reference_videos: await motionVideos(), reference_audios: C.refAudios, reference_video_sound: C.video_sound, ...(motionFields() ? { motion: { pack: C.motion.pack, layer: C.motion.layer, mode: C.motion.mode, measured: C.motion.measured || null, free: motionFree() }, pace: C.motion.pace || "auto", silent: paceOf(C.motion) === "flow" && !musicNamed() } : {}) } : {}) } : {}) };
         const named = titleOn() ? (C.title || "").trim().slice(0, 80) : "";
-        const j = await api("/api/jobs", isLong() ? { kind: "long", title: named || S.long[C.seconds] + ": " + (C.action || C.scene || "Video").slice(0, 40), params: { ...base, total_seconds: Number(C.seconds), beats: (C.beats || "").split("\n") } }
+        const j = await api("/api/jobs", isLong() ? { kind: "long", title: named || S.long[C.seconds] + ": " + (C.action || C.scene || "Video").slice(0, 40), params: { ...base, total_seconds: Number(C.seconds), beats: (C.beats || "").split("\n"), ...(splitLines() && C.parts && C.parts.length === partCount() ? { prompts: C.parts } : {}) } }
           : { kind: "video", title: named || (C.action || C.scene || "Clip").slice(0, 48), params: { ...base, ...lengthOf(C), ...(C.retake ? { retake: true } : {}) } });
         C.title = ""; C.titleNote = "";
         C.job = j.id; await poll(); render(); } catch (e) { toast(e.message); } } }, "Queue this clip"),
         // the way back to step 1 once a clip is queued: with the same settings, or with the words cleared
         el("button", { class: "fit", onclick: () => { C.step = 0; C.job = null; render(); } }, "Back to the start, keep this setup"),
-        el("button", { class: "fit", onclick: () => { Object.assign(C, { step: 0, job: null, prompt: "", scene: "", action: "", camera: "", dialogue: [], soundscape: "", music: "N/A", imagePrompt: "", image: null, lastImage: null, scoutJob: null, beats: "", refs: [], subjects: [], refVideos: [], video_subjects: [], refAudios: [], audio_notes: [], video_sound: false, motion: null }); MA.job = null; Object.assign(REF_SAID, { pictures: "", videos: "", audios: "" }); render(); } }, "Start a new clip"), el("span")));
+        el("button", { class: "fit", onclick: () => { Object.assign(C, { step: 0, job: null, prompt: "", kept: "", keptLines: "", keptSig: "", parts: null, scene: "", action: "", camera: "", dialogue: [], soundscape: "", music: "N/A", imagePrompt: "", image: null, lastImage: null, scoutJob: null, beats: "", refs: [], subjects: [], refVideos: [], video_subjects: [], refAudios: [], audio_notes: [], video_sound: false, motion: null, decodeUnload: false }); MA.job = null; Object.assign(REF_SAID, { pictures: "", videos: "", audios: "" }); render(); } }, "Start a new clip"), el("span")));
     if (job) { put(body, el("h3", {}, "This clip"), jobCard(job));
       if (job.status === "done") put(body, el("video", { class: "main", src: file(job.outputs[0]), controls: true }),
-        el("div", { class: "row", style: "margin-top:8px" }, el("button", { class: "fit", onclick: () => addToTimeline(job.outputs[0]) }, "Add to the editor timeline"), el("a", { class: "fit", href: file(job.outputs[0]), download: "" }, "Download"),
+        el("div", { class: "row", style: "margin-top:8px" }, el("button", { class: "fit", onclick: () => addToTimeline(job.outputs[0]) }, "Add to the editor timeline"),
+          el("button", { class: "fit", onclick: () => videoFaceOpen(job.outputs[0]) }, "Fix faces"), el("a", { class: "fit", href: file(job.outputs[0]), download: "" }, "Download"),
           job.kind === "long" ? el("button", { class: "fit", title: "Opens the Music tab with this video chosen: pick a song there and press “Use as soundtrack”", onclick: () => { MU.under = job.outputs[0]; MU.videos = null; tab = "Music"; history.replaceState(null, "", "#Music"); render(); toast("This video is chosen: open “Use as soundtrack” under a song"); } }, "Lay a song under it") : el("span"))); }
   }
   return el("section", { class: "card" }, steps, body, next);
@@ -1081,6 +1239,32 @@ function libSoundTile(m, shown, picked) { const [what, room] = LIB_SOUND[m.sound
 // The Library is one node kept between redraws. A redraw builds its tiles at once from the last listing, around the same players and
 // pictures, so nothing reloads and the page keeps its height; the server's listing is asked for after, and only a change draws again
 const LIB = { root: null, box: null, data: null, text: "", media: new Map() };
+// The full-size viewer: a picture fitted to the window (click: actual size, drag or scroll to look around), a clip at
+// its own shape with controls; Esc closes, ← → step through the Library's visible pictures and clips.
+function libViewable(path, list) { const n = libMedia(path); if (!n.dataset.view) { n.dataset.view = "1"; n.style.cursor = "zoom-in"; if (n.removeAttribute) n.removeAttribute("data-zoom");  // the viewer, not zoom.js's layer as well
+    if (n.tagName === "IMG") n.addEventListener("click", () => viewOpen(path, list()));
+    else n.addEventListener("dblclick", e => { e.preventDefault(); n.pause(); viewOpen(path, list()); }); } return n; }
+function viewOpen(path, list = [path]) {
+  document.getElementById("viewer")?.remove();
+  const at = Math.max(0, list.indexOf(path)), name = path.split("/").pop(), video = /\.(mp4|mov)$/i.test(path);
+  const close = () => { box.remove(); document.removeEventListener("keydown", key); last?.focus?.(); }, last = document.activeElement;
+  const step = d => { const i = list.indexOf(path) + d; if (i >= 0 && i < list.length) viewOpen(list[i], list); };
+  const key = e => { if (e.key === "Escape") close(); else if (e.key === "ArrowRight" && !video) step(1); else if (e.key === "ArrowLeft" && !video) step(-1);
+    else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && e.altKey) step(e.key === "ArrowRight" ? 1 : -1); };
+  const shown = video ? el("video", { src: file(path), controls: true, autoplay: true, playsinline: true, class: "view-media" })
+    : el("img", { src: file(path), alt: name, class: "view-media fit", onclick: e => { e.stopPropagation(); shown.classList.toggle("fit"); stage.classList.toggle("full"); } });
+  const stage = el("div", { class: "view-stage", onclick: e => { if (e.target === stage) close(); } }, shown);
+  const info = el("span", { class: "view-name", title: path }, name);
+  if (!video) shown.addEventListener("load", () => { info.textContent = name + " · " + shown.naturalWidth + " × " + shown.naturalHeight; });
+  else shown.addEventListener("loadedmetadata", () => { info.textContent = name + " · " + shown.videoWidth + " × " + shown.videoHeight + " · " + shown.duration.toFixed(1) + " s"; });
+  const nav = (d, t) => el("button", { class: "small", disabled: !list[at + d], title: t, onclick: () => step(d) }, d < 0 ? "←" : "→");
+  const box = el("div", { id: "viewer", role: "dialog", "aria-modal": "true", "aria-label": "View " + name },
+    el("div", { class: "view-bar" }, nav(-1, video ? "Previous (Alt+←)" : "Previous (←)"), el("span", { class: "view-count" }, (at + 1) + " / " + list.length), nav(1, video ? "Next (Alt+→)" : "Next (→)"), info,
+      video ? null : el("span", { class: "note", style: "margin:0" }, "click the picture: actual size"),
+      el("a", { class: "fit", href: file(path), target: "_blank", rel: "noopener" }, "Open in a tab"), el("a", { class: "fit", href: file(path), download: name }, "Download"),
+      el("button", { class: "small", "aria-label": "Close the viewer", title: "Close (Esc)", onclick: close }, "✕")), stage);
+  document.body.append(box); document.addEventListener("keydown", key); box.querySelector(".view-bar button:last-child").focus();
+}
 // A clip's player loads only while it is near the screen, and lets go when it is far and not playing: every clip of a
 // large Library loading at once took all of a browser's connections (pictures stayed blank and Play did nothing)
 const LIBSEE = typeof IntersectionObserver === "function" ? new IntersectionObserver(seen => { for (const one of seen) { const n = one.target, src = n.dataset.src0; if (!src) continue;
@@ -1122,6 +1306,7 @@ function libOrganize() { const slot = el("div", { id: "library-organize" });
   return slot; }
 function libDraw(all_, bin) { const box = el("div", {}, el("h2", {}, "Library")); for (const p of [...LIBPICK]) if (!all_.some(m => m.path === p)) LIBPICK.delete(p);
   for (const p of [...LIB.media.keys()]) if (!all_.some(m => m.path === p)) LIB.media.delete(p);
+  if (typeof LIBPOST !== "undefined") for (const p of [...LIBPOST.keys()]) if (!all_.some(m => m.path === p)) LIBPOST.delete(p);
     put(box, el("section", { class: "panel", id: "library-trash", "aria-label": "Trash", style: "margin-bottom:12px" },
       el("h3", {}, "Trash"),
       bin.error ? el("div", { class: "note vt-bad" }, bin.error) : el("div", {},
@@ -1138,11 +1323,12 @@ function libDraw(all_, bin) { const box = el("div", {}, el("h2", {}, "Library"))
       typeof tbPanel === "function" ? tbPanel() : null));  // films in the trash, put back (trashbin.js): one trash, here
     put(box, libOrganize());  // older takes into the readable folders, when there are any (issue #257)
     // what the filter row shows: a kind (a redraw), and words in the file name or folder, filtered in place as they are typed
-    // a kind is a clip, a still, or one of the sounds: a voice line, a song, a sound effect
-    const kindOf = m => m.kind === "audio" ? (m.sound || "sfx") : m.kind, kindList = all_.filter(m => LIBF.kind === "all" || kindOf(m) === LIBF.kind);
+    // a sheet stays an image for actions and Create, while its Library filter is separate from ordinary stills
+    const kindOf = m => m.kind === "audio" ? (m.sound || "sfx") : m.kind === "image" && m.sheet ? "sheet" : m.kind,
+      kindList = all_.filter(m => LIBF.kind === "all" || kindOf(m) === LIBF.kind);
     const hits = () => { const words = LIBF.q.trim().toLowerCase().split(/\s+/).filter(Boolean); return kindList.filter(m => words.every(w => (m.path + " " + (m.spark || "") + (m.failed ? " failed check" : "")).toLowerCase().includes(w))); };
     let list = hits(); const capBar = capSearch(() => grid, () => show()); if (!CAP.map && !CAP.loading) capLoad().then(() => { if (tab === "Library") render(); });  // the draw that starts the load redraws once when it lands; a draw while it loads waits for that one
-    const kinds = { all: "Everything", video: "Clips", image: "Stills", voice: "Voice", music: "Music", sfx: "Sound effects" }, n = k => k === "all" ? all_.length : all_.filter(m => kindOf(m) === k).length;
+    const kinds = { all: "Everything", video: "Clips", image: "Stills", sheet: "Character Sheets", voice: "Voice", music: "Music", sfx: "Sound effects" }, n = k => k === "all" ? all_.length : all_.filter(m => kindOf(m) === k).length;
     const find = el("input", { type: "search", placeholder: "Find by name, folder, Spark or \"failed\"", value: LIBF.q, style: "max-width:320px", "aria-label": "Find in the Library" });
     let wait = null; const apply = () => { clearTimeout(wait); if (LIBF.q === find.value) return; LIBF.q = find.value; list = hits();
       updateDates(); tally.textContent = list.length + (list.length === all_.length ? "" : " of " + all_.length); show(); };
@@ -1150,25 +1336,47 @@ function libDraw(all_, bin) { const box = el("div", {}, el("h2", {}, "Library"))
     find.addEventListener("keydown", e => { if (e.key === "Enter") apply(); });
     put(box, el("div", { class: "row", style: "align-items:center;margin-bottom:6px" }, el("div", { class: "chips fit" }, Object.entries(kinds).map(([k, t]) => el("button", { class: "small" + (LIBF.kind === k ? " on" : ""), onclick: () => { LIBF.kind = k; render(); } }, t + " · " + n(k)))), el("span"), el("div", { class: "fit" }, find), capBar.box));
     const many = el("button", { class: "fit small trash-bulk", onclick: () => clearOut({ paths: [...LIBPICK], films: true }, "Delete the " + count(LIBPICK.size, "selected file") + "?") });
+    const rfmMany = typeof rfmOpen === "function" ? el("button", { class: "fit", title: "Save the ticked pictures and clips as one MiniMax H3 reference (a RefMod)", onclick: () => rfmOpen([...LIBPICK]) }) : null;
+    const sheetUpload = el("input", { type: "file", accept: ".png,.jpg,.jpeg,.webp", multiple: true, style: "display:none", "aria-label": "Choose character sheet images", onchange: async () => {
+      let added = 0;
+      for (const one of sheetUpload.files) { try {
+        const form = new FormData(); form.append("file", one);
+        const response = await fetch("/api/upload", { method: "POST", body: form });
+        const uploaded = await response.json().catch(() => ({}));
+        if (!response.ok || !uploaded.path) throw new Error(uploaded.detail || uploaded.error || "upload failed");
+        await api("/api/library/sheet", { path: uploaded.path, sheet: true });
+        added++;
+      } catch (e) { toast(one.name + ": " + e.message); break; } }
+      sheetUpload.value = "";
+      if (added) { toast("Added " + count(added, "character sheet")); LIB.data = null; LIB.text = ""; viewLibrary(); }
+    } });
+    const addSheet = el("button", { class: "fit", onclick: () => sheetUpload.click() }, "Upload character sheet");
     // Select all takes what is shown: the search's matches while searching, else the listing
     const pool = () => { const f = capBar.found ? capBar.found() : []; return f.length ? f : list.map(m => m.path); };
     const all = el("button", { class: "fit", onclick: () => { const them = pool(), every = them.length && them.every(p => LIBPICK.has(p)); LIBPICK.clear(); if (!every) for (const p of them) LIBPICK.add(p); render(); } }, "Select all");
-    const show = () => { const them = pool(); many.replaceChildren(icon("trash"), "Delete selected (" + LIBPICK.size + ")"); many.disabled = !LIBPICK.size; all.textContent = them.length && them.every(p => LIBPICK.has(p)) ? "Select none" : "Select all"; }; show();
-    put(box, el("div", { class: "row", style: "margin:10px 0" }, all, many, typeof finLibButton === "function" ? finLibButton() : null));
+    const show = () => { const them = pool(); many.replaceChildren(icon("trash"), "Delete selected (" + LIBPICK.size + ")"); many.disabled = !LIBPICK.size; if (rfmMany) { rfmMany.textContent = "RefMod from selected (" + LIBPICK.size + ")"; rfmMany.disabled = !LIBPICK.size; } all.textContent = them.length && them.every(p => LIBPICK.has(p)) ? "Select none" : "Select all"; }; show();
+    put(box, el("div", { class: "row", style: "margin:10px 0" }, all, many, rfmMany, addSheet, sheetUpload, typeof finLibButton === "function" ? finLibButton() : null));
     const tally = el("span", {}, list.length + (list.length === all_.length ? "" : " of " + all_.length));
+    // the full-size viewer steps through what the filter and the search show
+    const viewList = () => list.filter(o => o.kind !== "audio").map(o => o.path);
     const tiles = new Map(kindList.map(m => [m.path, m.kind === "audio" ? libSoundTile(m, true, show) :
-    el("div", { class: "tile", "data-path": m.path, title: capText(m.path) }, libMedia(m.path), el("div", { class: "cap" }, libSelect(m.path, show),
+    el("div", { class: "tile", "data-path": m.path, title: capText(m.path) }, libViewable(m.path, viewList), el("div", { class: "cap" }, libSelect(m.path, show),
       el("span", { style: "cursor:pointer;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: m.path + (m.spark ? " · rendered on " + (typeof spkLabel === "function" ? spkLabel(m.spark) : m.spark) + (m.seed != null ? ", seed " + m.seed : "") : ""), onclick: () => { navigator.clipboard?.writeText(m.path); toast("Copied " + m.path); } }, m.path.split("/").pop()),
       m.spark ? el("span", { class: "note fit", style: "margin:0", title: "The Spark that rendered this clip" + (m.seed != null ? ", and its seed" : "") }, (typeof spkLabel === "function" ? spkLabel(m.spark) : m.spark) + (m.seed != null ? " · s" + m.seed : "")) : null,
       m.failed ? el("span", { class: "note fit", style: "margin:0", title: "This take failed its check. It is kept here to look at; the Director leaves it out of the cut unless you circle it in Slate." }, "failed check") : null),
       // the buttons on a row of their own: a long file name no longer pushes them out of the tile
       el("div", { class: "cap", style: "padding-top:0;justify-content:flex-end;flex-wrap:wrap" }, actButtons(m), capButton(m),
       m.kind === "video" ? el("button", { class: "small", title: "Start a new clip on this clip's last frame", onclick: async () => { try { const r = await api("/api/frame", { path: m.path, at: "last" }); C.image = r.path; C.prompt = ""; C.goes = "video"; C.start = "own"; C.step = 1; tab = "Create"; render(); } catch (e) { toast(e.message); } } }, "continue") : el("button", { class: "small", title: "End a new clip on this picture", onclick: () => { C.lastImage = m.path; C.prompt = ""; C.goes = "video"; if (C.start === "refs") C.start = "text"; C.step = 1; tab = "Create"; render(); } }, "last frame"),
+      el("button", { class: "small", title: "View at full size (Esc closes, ← → step through)", "aria-label": "View " + m.path + " at full size", onclick: () => viewOpen(m.path, viewList()) }, "⤢ view"),
       m.kind === "video" ? el("button", { class: "small", onclick: () => addToTimeline(m.path) }, "+ timeline") : el("button", { class: "small", onclick: () => { C.image = m.path; C.goes = "video"; C.start = "own"; C.step = 1; tab = "Create"; render(); } }, "use"),
+      m.folder === "uploads" && m.kind === "image" ? el("button", { class: "small", title: m.sheet ? "Remove this uploaded image from Character Sheets" : "Show this uploaded image in Character Sheets", onclick: async () => {
+        try { await api("/api/library/sheet", { path: m.path, sheet: !m.sheet }); toast(m.sheet ? "Removed from Character Sheets" : "Added to Character Sheets"); LIB.data = null; LIB.text = ""; viewLibrary(); }
+        catch (e) { toast(e.message); }
+      } }, m.sheet ? "remove sheet" : "mark as sheet") : null,
       m.kind === "video" ? null : el("button", { class: "small", title: "Re-draw this picture: say in words what changes", onclick: () => edOpen(m.path) }, "edit"),
       m.kind === "video" || !LORAS.some(r => r.target === "image" && r.installed && r.id === "qwen-multiple-angles") ? null : el("button", { class: "small", title: "Show this picture's subject from another camera angle (Multiple Angles LoRA)", onclick: () => edOpen(m.path, "angles") }, "new angle"),
       // out of the library: the server moves the file to the studio's trash folder
-      trashButton("Delete " + m.path, () => clearOut({ paths: [m.path], films: true }, "Delete " + m.path.split("/").pop() + "?"))))]));
+      trashButton("Delete " + m.path, () => clearOut({ paths: [m.path], films: true }, "Delete " + m.path.split("/").pop() + "?"))), typeof libPostPanel === "function" ? libPostPanel(m) : null)]));
     const groups = libDateGroups(kindList), sections = groups.map((group, i) => {
       const total = el("span", { class: "lib-date-count" });
       const details = el("details", { class: "lib-date-group", "data-date-group": group.key },
@@ -1192,7 +1400,8 @@ function libDraw(all_, bin) { const box = el("div", {}, el("h2", {}, "Library"))
     };
     updateDates();
     if (!ACT.state) actLoad().then(() => { if (tab === "Library") render(); });
-    put(box, el("div", { class: "note" }, tally, " files, grouped by file date, newest first. Open a dated section to browse older work. Click a path to copy it. Tick Select on cards, then Delete selected above; Select all follows the current filter and includes files in closed sections. The red trash icon deletes one. A deleted file is moved to the trash folder, not erased. Under a clip: Upscale, Remove a person, Restyle, Extend, Fix, Swap the character, Add a title and Caption this clip. Under a picture: Turnaround."), actPanel(),
+    if (typeof reaLoad === "function") reaLoad();
+    put(box, el("div", { class: "note" }, tally, " files, grouped by file date, newest first. Open a dated section to browse older work. Click a path to copy it. Tick Select on cards, then Delete selected above; Select all follows the current filter and includes files in closed sections. The red trash icon deletes one. A deleted file is moved to the trash folder, not erased. Under a clip: Upscale, Remove a person, Restyle, Extend, Fix, Swap the character, Break down, Add a title and Caption this clip. Under a picture: Turnaround or H3 Image sheet. Under both: RefMod; or tick several and press RefMod from selected."), actPanel(), typeof reaPanel === "function" ? reaPanel() : null, typeof reaLibrary === "function" ? reaLibrary() : null,
       typeof rcLibrary === "function" ? rcLibrary() : null, typeof finLibPanel === "function" ? finLibPanel() : null,  // Trailer from these (roughcut.js), Finish these (finish.js)
       capBar.results, grid);
   LIB.box.replaceChildren(...box.childNodes);
@@ -1256,7 +1465,7 @@ function lessons() {
         { t: "A voice from the Voice tab", d: ["A Voice take can be the clip's reference audio. Under a take in the Voice tab, “Use as Ref2VA voice reference” opens this step with the take added as <Audio N>; a take longer than 15 seconds is cut to its first 15.", "Add a picture or a video of who speaks, write the take's words as the spoken line in step 3, and describe the same voice in the line's Voice box."], tip: "The clip follows the recording closely when the line is what it says. The voice is not an exact copy: describe it as well.", go: on("Voice", "Takes") }] : []),
       { t: "Passes and limits", d: [S.ref2va_turbo ? "20 passes is the model as released. Turbo 4 passes is about 2.5 times faster and good for trying ideas." : "Reference clips use 20 plain passes.", "Reference clips are at most 15 seconds and are slower than plain FastH3 clips."], tip: "Speech rules are the same as in “Speech, sound and music”: fit the line to the clip length.", go: go(0, "Reference to video", { start: "refs" }) } ] }] : []),
     { id: "long", track: "Create", title: "Videos longer than 15 seconds", sub: "chained clips and story beats", steps: [
-      { t: "Pick a long length", d: ["The model makes at most 15 seconds at a time. Choose 30 seconds or more under Length, up to 30 minutes, and the app renders several 15 second clips, each opening on the last frame of the one before, then joins them.", "Each clip waits for the one before, so a long video renders on this machine alone, whatever the Sparks setting says."], tip: "Not available with references or a last frame. Only an 18 second chain has been checked by eye; longer times are estimates.", go: go(0, "Length", { start: "text" }) },
+      { t: "Pick a long length", d: ["The model makes at most 15 seconds at a time. Choose a preset or enter a total length in seconds, up to 30 minutes. The app renders the required number of scenes and joins them. With references, it reuses those references in every scene; without references, each clip opens on the last frame of the one before.", "Each scene waits for the one before, so a long video renders on this machine alone, whatever the Sparks setting says."], tip: "Only an 18 second chain has been checked by eye; longer times are estimates.", go: go(0, "Length", { start: "text" }) },
       { t: "Write story beats", d: ["With a long length a “Story beats” box appears. Write one line per 15 second clip, in order. The last line is used for every clip after it."], eg: "He rides down the chute.\nHe stops at the river and looks back.\nHe wades across carrying the bike.", tip: "Without beats every clip gets the same action, so the video repeats itself. “Show me in the app” sets the length to 30 seconds so the box is there.", go: go(0, "Story beats", { start: "text", seconds: "30" }) },
       { t: "What to expect", d: ["Finished clips appear in the queue as they land. The look drifts a little with every clip, so faces and colors change over a long video, and sound does not carry across a join. For a film where each part must look right, use Story → Film and check each segment."], go: go(0, "Length") },
       { t: "Lay a song under it", d: ["When the long video is done, step 5 has “Lay a song under it”. It opens the Music tab with this video chosen: make a song there, or pick one, press “Use as soundtrack” under it and then “Lay it under”.", "The song sits under the video's own sound and is lowered while someone speaks. The result is a new file; the video is kept as it was."], go: go(4, "Queue this clip") } ] },
@@ -1336,13 +1545,16 @@ function lessons() {
       { t: "Passes: Turbo 4, 3 or 20", d: [S.ref2va_turbo ? "Turbo 4 passes is the one to start with: the dummy drill took 231 s on the Mac and held the motion as closely as 20 passes did in 741 s. Custom sets a number of your own: 3 passes held the drill as well, though it was not quicker in our one run." : "Reference clips run 20 plain passes on this machine; the Turbo adapter (4 passes, about 2.5 times faster) comes with the --ref2va option of the installer.", "A reference video makes every pass slower than a clip from text, so keep test clips at 5 seconds and 864x480."], eg: "Dummy drill, 5 s at 864x480 on a Mac Studio M5 Ultra:\nTurbo 4 passes 231 s · 20 passes 741 s", ...(S.ref2va ? { go: go(0, "Reference to video", { start: "refs" }) } : {}) },
       { t: "Two worked examples", d: ["The dummy drill with a new person: analyse the drill, Full scene, the source clip as <Video 1>, a picture of the new person, People: One, Turbo 4 passes. She does the drill and the push-in on the same rooftop.", "The duel with two people: the same route with a picture of the new pair and People: Two or more. For hits you can hear choose Impacts; for the slow sticky hands of the source choose Flow."], eg: "Duel on the Mac: source clip 284 s · Impacts 89 s · Flow 262 s\nDuel on a DGX Spark: source clip 216 s · Impacts 101 s · Flow 206 s", tip: "One seed each, so expect some run-to-run difference.", go: on("Motion Previs", "Motion Previs") },
       { t: "When it goes wrong", d: ["The person drifts out of frame or loses the moves: on a Mac this was the Turbo adapter with the int8 kernels and a reference video; the app now runs that case in bfloat16. If you still see it, try 20 passes. Only one of two fighters is replaced: set People to Two or more.", "The fight stays slow under hit sounds: the reference is slow, so choose Impacts (the video is left out) or Flow (no hits). The new face mouths words: leave the mouth switch on. Music nobody asked for: the model adds it by itself, even when told not to; Flow without music mutes the track."], tip: "The distance figures in the README are how far the body's keypoints are from the source's, in percent of the frame width, median and 90th percentile. Under about 5 and 12 the motion was held; 26 and 37 was a lost clip.", go: on("Motion Previs", "4 · Review") } ] },
-    { id: "voice", track: "Voice", title: "Speech with Fish Audio Drama 3", sub: "lines, speakers and directions, on this machine", steps: [
+    ...(S.voice && S.voice.backend === "chatterbox" ? [{ id: "voice", track: "Voice", title: "Speech with Chatterbox Turbo", sub: "one voice per take, on this machine", steps: [
+      { t: "What the Voice tab does", d: ["Chatterbox Turbo makes English speech locally. A take runs alone in the Studio queue and releases GPU memory when it finishes.", "The optional installer is bash scripts/setup-chatterbox.sh; restart the Studio after installation."], go: on("Voice", "Voice") },
+      { t: "Write and render", d: ["Write one speaker's words in What is said. Short sound tags such as [laugh] and [chuckle] are supported; speaker tags and free-form voice descriptions are not.", "Render the take queues it. Seed, temperature, Top-p and Top-k vary the result."], go: on("Voice", "What is said") },
+      { t: "Clone a voice", d: ["Add a clean recording of one consenting speaker, longer than five seconds. Chatterbox uses that recording directly; it does not need a transcript.", "A finished take can be downloaded or sent to a MiniMax H3 Ref2VA clip as its voice reference."], go: on("Voice", "Voice to clone") } ] }] : [{ id: "voice", track: "Voice", title: "Speech with Fish Audio Drama 3", sub: "lines, speakers and directions, on this machine", steps: [
       { t: "What the Voice tab does", d: ["Voice turns text into speech with Fish Audio Drama 3, on this machine through TensorFold's port: MLX on a Mac, native CUDA on " + (card ? "this GPU" : "a DGX Spark") + ". Nothing is sent to Fish Audio.", "Each take is a job in the queue. The model loads on the first take (about 5 s on a Mac, 18 s on a Spark), stays loaded for five idle minutes, and is unloaded at once when a video or picture job starts."], go: on("Voice", "Voice") },
       { t: "Write what is said", d: ["Type the words in “What is said”. Speaker tags switch voices: <|speaker:0|> to <|speaker:15|>, one turn on each line. Directions in square brackets steer the delivery: [whispering], [sighs], [laughs], or a description of the voice.", "Long text is split at sentence ends and keeps one voice. “Two-speaker example” fills the box with a short dialogue."], eg: "<|speaker:0|> [whispering] Did you hear that noise downstairs?\n<|speaker:1|> [sighs] It's probably just the cat. Go back to sleep.", go: on("Voice", "What is said") },
       { t: "Seed and sampling", d: ["Seed picks the take: the same text and seed give the same take again. Temperature, Top-p and Top-k are Fish's sampling settings; “Fish defaults” puts back 1.0, 0.9 and 30. Leave them there unless a take keeps going wrong."], go: on("Voice", "Temperature") },
       { t: "Render the take", d: ["“Render the take” queues it. The take plays in the tab while it is made, the first sound a fraction of a second after it starts on a loaded model. Whisper checks the words: a part with missing words is drawn again when it has not been played yet, or reported, and the take's line shows how many words were heard."], tip: S.voice && S.voice.checks ? "Untick “Play while it is made” to have a part with missing words drawn again before you hear it: sound already played cannot be taken back." : "Speak about three words a second: a line meant for a 5 second clip has about 15 words.", go: on("Voice", "Render the take") },
       { t: "Clone a voice", d: ["Under “Voice to clone (optional)”, add a clean recording of one speaker, about 10 to 30 seconds, and type what it says (left empty, Whisper writes it). Tick the consent box: the take will not render without it.", "Without a clip, Drama 3 makes a voice of its own: describe it in a direction, such as [a deep, gravelly man in his fifties, slow and patient]."], tip: "Clone a real person's voice only with their consent. A hosted voice or cloning service needs Fish Audio's own licence.", go: on("Voice", "Voice to clone") },
-      { t: "Use the takes", d: ["Under each take in “Takes”: “Download WAV”; “Clone this voice” makes it the voice of the next take, for the same speaker across lines; “Again, next seed” puts the text back for another try; and “Use as Ref2VA voice reference” takes it to a MiniMax H3 reference clip as its voice (2 to 15 seconds)."], tip: "In Slate, a voice sheet's “Cast voice” uses the same engine for a film's cast.", go: on("Voice", "Takes") } ] },
+      { t: "Use the takes", d: ["Under each take in “Takes”: “Download WAV”; “Clone this voice” makes it the voice of the next take, for the same speaker across lines; “Again, next seed” puts the text back for another try; and “Use as Ref2VA voice reference” takes it to a MiniMax H3 reference clip as its voice (2 to 15 seconds)."], tip: "In Slate, a voice sheet's “Cast voice” uses the same engine for a film's cast.", go: on("Voice", "Takes") } ] }]),
     { id: "music", track: "Music", title: "A song with YuE2 or MiniMax-Music3", sub: "lyrics, a style, and a song under a video", steps: [
       { t: "What the Music tab does", d: ["Music makes a whole song with sung vocals from your lyrics and a style, on this machine, up to five minutes. It has two song engines: YuE2 (m-a-p's YuE2-3B), the default on Linux with an NVIDIA GPU where it is installed, which writes the song's score first (melody and chords) and then the song, 48 kHz stereo; and MiniMax-Music3, run by TensorFold on every machine (on a Mac by its own port, on " + (card ? "this GPU" : "a DGX Spark") + " by its CUDA engine), 44.1 kHz stereo. On a Mac it is MiniMax-Music3 alone.", "One song at a time in the queue, never beside a video or a voice take."], go: on("Music", "Music") },
       { t: "Choose the song engine", d: yue ? ["The picker above the form, YuE2 or MiniMax Music 3, chooses the engine of the next song. Settings → Presets → Song engine sets the one it starts on: “Best here” is YuE2 where it is installed.", "Each engine's licence line shows under the picker, and each take says which engine made it. “Again, next seed” keeps the take's engine."] : ["Here the Music tab uses MiniMax-Music3. YuE2 runs on Linux with an NVIDIA GPU: on a DGX Spark, bash oneshot-setup-spark.sh --yue2 adds it (about 13 GB), and an engine picker then shows above the form.", "Settings → Presets → Song engine sets the default where both are installed."], tip: "YuE2: code Apache 2.0, weights CC BY-NC 4.0 with the authors' permission for creators: personal users, creators and musicians may publish, sell and license their songs, royalty-free; a company needs the authors' licence. MiniMax-Music3: its Community License, and its name in a commercial product.", go: on("Music", yue ? "YuE2" : "Music") },
@@ -1466,7 +1678,7 @@ function jobCard(job) { const p = job.progress; const elapsed = job.elapsed != n
   // the bar follows the time against the estimate (a job has several stages, each with its own step count)
   const share = job.estimate && elapsed != null ? Math.min(99, Math.max(3, Math.round(100 * elapsed / job.estimate))) : (p ? Math.round(100 * p.at / p.of) : 3);
   const pre = el("pre", { class: "hide" }, relHome(job.log || ""));
-  return el("div", { class: "job" }, el("div", { class: "seghead" }, el("b", {}, job.title), el("span", { class: "pill " + job.status }, job.status), el("span", { style: "flex:1" }),
+  return el("div", { class: "job", "data-job": job.id }, el("div", { class: "seghead" }, el("b", {}, job.title), el("span", { class: "pill " + job.status }, job.status), el("span", { style: "flex:1" }),
       ["queued", "running"].includes(job.status) ? el("button", { class: "small", onclick: async () => { await api("/api/jobs/" + job.id + "/cancel", {}); poll(); } }, "Cancel")
         : [el("input", { type: "checkbox", title: "Select this job", "aria-label": "Select " + job.title, checked: PICK.has(job.id), style: "width:auto;flex:none", onchange: e => { if (e.target.checked) PICK.add(job.id); else PICK.delete(job.id); jobTools(); } }),
            el("button", { class: "small", title: "Delete this job and what it made (moved to the trash folder)", "aria-label": "Delete " + job.title, onclick: () => clearOut({ jobs: [job.id] }, "Delete “" + job.title + "” and the files it made?") }, "🗑")],
@@ -1484,11 +1696,22 @@ function jobTools() { const done = jobs.filter(j => ["done", "cancelled"].includ
     el("button", { class: "small", disabled: !PICK.size, title: "The selected takes with their prompt, seed, model and LoRAs, packed for Circle Take", onclick: () => location.assign("/api/export/dailies.zip?jobs=" + [...PICK].join(",")) }, "Dailies for Circle Take (" + PICK.size + ")"),
     el("button", { class: "small", disabled: !failed, title: "Take every failed job out of this list", onclick: () => clearOut({ failed: true }, "Clear the " + count(failed, "failed job") + " from the queue list?") }, "Clear failed (" + failed + ")"),
     el("button", { class: "small", disabled: !done, title: "Every finished or cancelled job leaves this list and its clips, stills and check sheets go to the trash folder. A clip that is in a film (a project's timeline, a Slate take) stays.", onclick: () => clearOut({ finished: true }, "Delete all " + count(done, "finished job") + " and the files they made?\nA clip that is in a film (a project's timeline or a Slate take) stays where it is.") }, "Delete all finished (" + done + ")")] : [])); }
-let lastSig = "";
+let lastSig = null;  // null until the first poll: an empty queue is a signature too ("")
 // A pointer held down (a click or a tap under way): the page is not rebuilt under it, or the click is lost (#54)
 let HELD = false;
 for (const [on, held] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false]]) document.addEventListener(on, () => { HELD = held; }, true);
-const busyHere = () => HELD || document.activeElement.matches("input,textarea,select");
+// a button released outside the window (a drag out of it, a native menu) sends no pointerup: a pointer moving with no button down is up
+document.addEventListener("pointermove", e => { if (!e.buttons) HELD = false; }, true);
+// typing, or a menu that may be open: a tick box, a slider or a file button keeps the focus after its click and holds nothing
+const busyHere = () => HELD || document.activeElement.matches("textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=button]):not([type=submit]):not([type=color])");
+// A job's card inside a page (an action's panel, a wizard) is the job as it was when the page was drawn: each poll brings it up
+// to date in place, so its stage, clock and error show without leaving the page and coming back
+function viewCards() { for (const was of document.querySelectorAll("#view .job[data-job]")) { if (was.closest("#jobs")) continue;
+    const job = jobs.find(j => j.id === was.dataset.job); if (!job) continue;
+    const sig = JSON.stringify(job); if (was.dataset.sig === sig && job.status !== "running") continue;
+    const card = jobCard(job), log = was.querySelector(":scope > pre"); card.dataset.sig = sig;
+    if (log && !log.classList.contains("hide")) card.querySelector(":scope > pre").classList.remove("hide");
+    was.replaceWith(card); } }
 // The queue keeps each job's card while the job is unchanged, so a tick, an open log or a click on it survives the poll;
 // a running job's card is redrawn every poll for its clock
 const CARDS = new Map();
@@ -1505,11 +1728,11 @@ function queueDraw(box) { const shown = jobs.slice(0, 30), was = CARDS.size ? [.
 async function poll() { try { jobs = await api("/api/jobs"); } catch { return; }
   if (HELD) return;  // the next poll draws it, once the pointer is up
   if (typeof wfcObserveJobs === "function") await wfcObserveJobs(jobs);
-  jobTools(); queueDraw($("#jobs")); bayUpdate();
+  jobTools(); queueDraw($("#jobs")); viewCards(); bayUpdate();
   // a timeline changed from another window or device shows here without a reload
   if (project && tab === "Editor" && !busyHere()) { try { const fresh = await api("/api/projects/" + project.id);
     if (JSON.stringify(fresh.timeline) !== JSON.stringify(project.timeline)) { project = fresh; render(); } } catch {} }
-  const sig = jobs.map(j => j.id + j.status).join(); if (sig !== lastSig && !busyHere()) { const had = lastSig; lastSig = sig; if (had) render(); } }
+  const sig = jobs.map(j => j.id + j.status).join(); if (sig !== lastSig && !busyHere()) { const had = lastSig; lastSig = sig; if (had !== null) render(); } }
 
 // A redraw keeps where the page and its scrolling strips were (the Editor timeline, #54): marked with data-keep-scroll
 function keepScroll() { const at = [window.scrollX, window.scrollY], strips = [...document.querySelectorAll("[data-keep-scroll]")].map(n => [n.dataset.keepScroll, n.scrollLeft, n.scrollTop]);
@@ -1519,7 +1742,7 @@ let RENDER_TAB = null, RENDER_HOLD = null;
 function renderHold() { const view = $("#view"); if (!view || !view.style) return; clearTimeout(RENDER_HOLD);
   if (RENDER_TAB === tab && view.offsetHeight) { view.style.minHeight = view.offsetHeight + "px"; RENDER_HOLD = setTimeout(() => { view.style.minHeight = ""; }, 1500); } else view.style.minHeight = ""; RENDER_TAB = tab; }
 function render() { const back = keepScroll(); renderShell(); renderHold(); if (tab !== "Library") releaseMedia($("#view"));
-  $("#view").replaceChildren((StudioAddons.view(tab) || ({ Home: viewHome, Apps: typeof viewApps === "function" ? viewApps : () => el("div", { class: "note" }, "Apps is not in this build."), Story: viewStory, Image: viewImage, Video: viewVideo, Previs: viewPrevis, Sound: viewSound, Edit: viewEditHub, Looks: viewLooks, Updates: viewUpdates, Create: () => createLayout(viewCreate()), Production: viewProduction, Import: viewImport, "Motion Previs": viewMotion, Agent: viewAgent, Voice: viewVoice, Music: viewMusic, Foley: viewFoley, Editor: viewEditor, Graphics: viewGraphics, Finish: viewFinish, "Cast & Places": viewCast, Director: viewDirector, "Motion graphics": viewGraphics, "Night shift": viewNight, Library: viewLibrary,
+  $("#view").replaceChildren((StudioAddons.view(tab) || ({ Home: viewHome, Apps: typeof viewApps === "function" ? viewApps : () => el("div", { class: "note" }, "Apps is not in this build."), Story: viewStory, Image: viewImage, Video: viewVideo, Previs: viewPrevis, Sound: viewSound, Edit: viewEditHub, Looks: viewLooks, Updates: viewUpdates, Create: () => createLayout(viewCreate()), Production: viewProduction, Import: viewImport, "Motion Previs": viewMotion, Agent: viewAgent, Voice: viewVoice, Music: viewMusic, Foley: viewFoley, Editor: viewEditor, Graphics: viewGraphics, Finish: viewFinish, "Prompt Builder": typeof viewBuilder === "function" ? viewBuilder : () => el("div", { class: "note" }, "Prompt Builder is not in this build."), "Cast & Places": viewCast, Director: viewDirector, "Motion graphics": viewGraphics, "Night shift": viewNight, Library: viewLibrary,
     Machine: viewMachine, Models: () => typeof viewDiscover === "function" ? viewDiscover() : el("div", { class: "note" }, "Models & weights is not in this build."), Sparks: viewSparks, Brains: viewBrains, Tutorial: viewTutorial, Settings: viewSettings,
     // Nodes is its own module (nodes.js): a page without it says so quietly
     Nodes: typeof viewNodes === "function" ? viewNodes : () => el("div", { class: "panel" }, el("h2", {}, "Nodes"), el("div", { class: "note m-flat" }, "The node canvas is not part of this install yet.")) }[tab]))());

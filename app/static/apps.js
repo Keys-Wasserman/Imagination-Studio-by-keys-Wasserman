@@ -17,7 +17,7 @@ const AP_CATS = [
 ];
 // a LoRA from the hub, put on the clip in Create (or Edit a picture); not installed, it opens Looks on it
 const apLora = id => (typeof LORAS !== "undefined" ? LORAS : []).find(r => r.id === id) || null;
-const apUseLora = r => r.target === "image" && typeof edUse === "function" ? edUse(r) : lookUseVideo(r);
+const apUseLora = r => (r.target === "image" || r.target === "h3-image") && typeof edUse === "function" ? edUse(r) : lookUseVideo(r);
 function apGetLora(r) { if (typeof HUB !== "undefined") { HUB.q = r.name; HUB.tab = "all"; HUB.mine = false; }
   toast("Install “" + r.name + "” here, then open the app again"); go("Looks"); }
 // a Library action wants a take of its kind first: the newest clips (or pictures) to pick from
@@ -56,6 +56,8 @@ const APPS = () => [
   { id: "realism", cat: "people", title: "Realistic people", one: "Faces that hold up in close-up, with real skin texture", src: "art/looks/realism-people.webp", sign: "cast", lora: "realism-people" },
   { id: "turnaround", cat: "people", title: "Turnaround sheet", one: "Five views of a character from one picture", art: "look-turnaround", sign: "image",
     off: () => apActReady("turnaround"), run: apAct("turnaround", "image", "Turnaround sheet") },
+  { id: "h3-image-sheet", cat: "people", title: "H3 Image character sheet", one: "Portraits, full-body angles and outfit details from one reference picture", art: "look-turnaround", sign: "image",
+    off: () => apActReady("h3sheet"), run: apAct("h3sheet", "image", "H3 Image character sheet") },
 
   { id: "camera", cat: "camera", title: "Camera moves", one: "Push-in, pull-back, orbit, crane, tilt and handheld, on cue", art: "look-camera-motion", sign: "video", lora: "camera-motion" },
   { id: "angles", cat: "camera", title: "Multiple angles", one: "The same subject from 12 directions, from one picture", art: "look-qwen-multiple-angles", sign: "image", lora: "qwen-multiple-angles" },
@@ -82,7 +84,7 @@ const APPS = () => [
   { id: "vhs", cat: "style", title: "VHS tape", one: "1980s home video, with a dial for the tape damage", art: "look-vh5tape-vhs", sign: "looks", lora: "vh5tape-vhs" },
   { id: "all-looks", cat: "style", title: "Every look", one: "The whole LoRA library, and your own", art: "vault-looks", sign: "looks", run: () => go("Looks") },
 
-  { id: "voice", cat: "sound", title: "Voices & cloning", one: "Fish Audio Drama 3: cast a voice or clone your own", art: "start-voice", sign: "sound", run: () => go("Voice") },
+  { id: "voice", cat: "sound", title: "Voices & cloning", one: "Make speech or clone a voice with the local voice model", art: "start-voice", sign: "sound", run: () => go("Voice") },
   { id: "song", cat: "sound", title: "Songs & score", one: "YuE2 or MiniMax-Music3: lyrics and a style to a song", art: "start-song", sign: "sound", run: () => go("Music") },
   { id: "foley", cat: "sound", title: "Sound effects & foley", one: S && S.platform === "windows" ? "Stable Audio 3 Small SFX, 1–5 seconds; Open is optional" : "Foley for a clip, or any sound from words",
     art: "start-sfx", sign: "sound", run: () => { if (S && S.platform === "windows") SFX.mode = "sfx"; go("Foley"); } },
@@ -103,11 +105,17 @@ const APPS = () => [
 ];
 // each app of Wasserman's Filmmaker Suite (suite.js): its own icon, opening where the Studio takes its work
 const AP_SUITE_GO = { previs: () => go("Motion Previs") };
+// Blockout's card opens its own panel on the Import tab: open the app, bring its newest export in (suite.js blockoutPanel)
+const AP_SUITE_OWN = { blockout: () => { if (typeof BLK !== "undefined") BLK.state = null; go("Import");
+  setTimeout(() => { const n = document.getElementById("su-blockout"); if (n && n.scrollIntoView) n.scrollIntoView({ behavior: "smooth", block: "start" }); }, 80); } };
 function apSuite() { if (typeof suApps !== "function") return [];
-  if (typeof SU !== "undefined" && SU.apps === null && typeof suLoad === "function" && !AP.suite) { AP.suite = true; suLoad().then(() => { if (tab === "Apps") render(); }).catch(() => {}); }
+  if (typeof SU !== "undefined" && SU.apps === null && typeof suLoad === "function" && !AP.suite) { AP.suite = true; suLoad().then(() => {
+    if (tab === "Apps") render();
+    if (typeof PAL !== "undefined" && PAL.draw) PAL.draw();
+  }).catch(() => {}); }
   const seen = new Set();
   return suApps().filter(a => a.id !== "editor" && SU_ICON[a.id] && !seen.has(SU_ICON[a.id]) && seen.add(SU_ICON[a.id])).map(a => ({ id: "suite-" + a.id, cat: "suite", title: a.name, one: a.what || "", src: "art/suite/" + SU_ICON[a.id] + ".webp", sign: "suite", icon: true,
-    run: AP_SUITE_GO[SU_ROLE[a.id]] || (() => go("Import")) })); }
+    run: AP_SUITE_OWN[a.id] || AP_SUITE_GO[SU_ROLE[a.id]] || (() => go("Import")) })); }
 
 // what an app does on this machine now: {run, off, need}; a LoRA app follows the hub's own state of that LoRA
 function apState(a) {

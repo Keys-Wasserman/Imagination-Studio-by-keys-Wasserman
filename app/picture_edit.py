@@ -94,7 +94,9 @@ def attach(home: Path, pack: Path, spark: bool, lora_resolve, inside, relative, 
             return (True, "") if any(m["id"] == model for m in flux3()) else (False, f"that {family} model is not installed here: oneshot-setup" + ("-spark" if spark else "") + f".sh {flag}")
         if spark:
             models = Path(os.environ.get("SPARK_MODELS", Path.home() / "spark-studio-models")) / "Qwen-Image-2.1-Comfy"
-            if not (models / "diffusion_models/qwen_image_2.1_turbo_bf16.safetensors").is_file():
+            # the bf16 transformer, or the 8-bit one a small-card install fetches (spark_generate.py qwen_file)
+            if not any((models / "diffusion_models" / name).is_file()
+                       for name in ("qwen_image_2.1_turbo_bf16.safetensors", "qwen_image_2.1_turbo_int8_convrot.safetensors")):
                 return False, "Qwen-Image-2.1-Turbo is not installed here: run oneshot-setup-spark.sh"
             return True, ""
         turbo, _ = model_dirs()
@@ -125,7 +127,7 @@ def attach(home: Path, pack: Path, spark: bool, lora_resolve, inside, relative, 
         qwen, why = ready()
         # the models an edit can go to: Qwen when its edit pipeline is here, every installed FLUX3-K, MiniMax-H3-Image
         offered = ([{"id": "qwen", "label": "Qwen 2.1 Turbo", "note": "8 steps; image LoRAs and camera angles"}] if qwen else []) \
-            + [{**m, "note": STEPS[m["id"]] + ", " + OTHERS[m["id"]][2]} for m in flux3()]
+            + [{**m, "note": STEPS[m["id"]] + ", " + OTHERS[m["id"]][2] + (", its own LoRAs" if m["id"] in H3IMAGE else "")} for m in flux3()]
         return {"ready": bool(offered), "why": "" if offered else why, "models": offered, "qwen": qwen,
                 "base": qwen and base_ready(), "limit": LIMIT, "pictures": PICTURES, "angle_lora": ANGLE_LORA,
                 "directions": [{"id": key, "label": text.replace(" view", ""), "degrees": degrees} for key, text, degrees in DIRECTIONS],
@@ -144,8 +146,12 @@ def attach(home: Path, pack: Path, spark: bool, lora_resolve, inside, relative, 
         ok, why = ready(model)
         if not ok:
             raise HTTPException(400, why)
-        if model != "qwen" and (params.get("loras") or params.get("angles") or params.get("base")):
-            raise HTTPException(400, "image LoRAs, camera angles and the 40-step base model are Qwen 2.1 Turbo's: pick it for those, or leave them out for " + OTHERS[model][0])
+        # MiniMax-H3-Image takes LoRAs of its own (the hub's "h3-image" ones); camera angles and the base model are Qwen's
+        if model != "qwen" and ((params.get("loras") and model not in H3IMAGE) or params.get("angles") or params.get("base")):
+            raise HTTPException(400, ("camera angles and the 40-step base model are Qwen 2.1 Turbo's: pick it for those, or leave them out for "
+                                      if model in H3IMAGE else
+                                      "image LoRAs, camera angles and the 40-step base model are Qwen 2.1 Turbo's: pick it for those, or leave them out for ")
+                                + OTHERS[model][0])
         source = inside(str(params.get("image") or ""))
         if not source.is_file() or source.suffix.lower() not in KINDS:
             raise HTTPException(400, "pick the picture to edit: a png, jpg or webp in the studio's folder")
@@ -156,7 +162,7 @@ def attach(home: Path, pack: Path, spark: bool, lora_resolve, inside, relative, 
         for path in beside:
             if not path.is_file() or path.suffix.lower() not in KINDS:
                 raise HTTPException(400, f"no picture at {relative(path)}: a further picture is a png, jpg or webp in the studio's folder")
-        picked = lora_resolve(params.get("loras"), "image")
+        picked = lora_resolve(params.get("loras"), "h3-image" if model in H3IMAGE else "image")
         angles = params.get("angles") or []
         prompt = (params.get("prompt") or "").strip()
         folder = take_names.pictures(home, job_id, params)  # its own readable folder by month (issue #257)
@@ -182,7 +188,10 @@ def attach(home: Path, pack: Path, spark: bool, lora_resolve, inside, relative, 
             seed = int(params.get("seed") or 0)
         except (TypeError, ValueError):
             raise HTTPException(400, "seed and size are numbers")
-        if resolution % 32 or not 512 <= resolution <= 1536:
+        if model in H3IMAGE:  # with size "model": about 1024, 2048 (4 MP) or 4096 (16 MP) squared, in the picture's shape
+            if resolution not in (1024, 2048, 4096):
+                raise HTTPException(400, "MiniMax-H3-Image is made at about 1024, 2048 or 4096 pixels squared (1, 4 or 16 MP)")
+        elif resolution % 32 or not 512 <= resolution <= 1536:
             raise HTTPException(400, "the size is a multiple of 32 between 512 and 1536")
         # the result's size: the picture's own unless the job says otherwise
         size = str(params.get("size") or "source")
@@ -194,7 +203,11 @@ def attach(home: Path, pack: Path, spark: bool, lora_resolve, inside, relative, 
                 asked = {"WIDTH": int(params["width"]), "HEIGHT": int(params["height"])}
             except (KeyError, TypeError, ValueError):
                 raise HTTPException(400, "a size of your own needs a width and a height")
-            if edit_plan.refused(asked["WIDTH"], asked["HEIGHT"]):
+            if model in H3IMAGE:  # its own range: about 4 to 17 MP (server.H3IMAGE_SIDE, H3IMAGE_PIXELS)
+                w_, h_ = asked["WIDTH"], asked["HEIGHT"]
+                if w_ % 32 or h_ % 32 or not (256 <= w_ <= 6272 and 256 <= h_ <= 6272) or w_ * h_ > 6272 * 2688:
+                    raise HTTPException(400, "MiniMax-H3-Image sides are multiples of 32 between 256 and 6272, at most 16.9 MP")
+            elif edit_plan.refused(asked["WIDTH"], asked["HEIGHT"]):
                 raise HTTPException(400, edit_plan.refused(asked["WIDTH"], asked["HEIGHT"]))
         base = bool(params.get("base"))
         if base and not base_ready():

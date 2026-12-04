@@ -847,3 +847,22 @@ def test_music3_on_a_mac_needs_96_gb(monkeypatch):
         assert music.Mlx().look() == f"This Mac has {gib} GB of memory; MiniMax Music 3 takes about 33 GB, so 96 GB or more."
     mac_with(96)
     assert music.Mlx().look().startswith("The MiniMax Music 3 environment did not answer")
+
+
+def test_the_comfy_route_takes_either_text_encoder(tmp_path):
+    """Comfy-Org's int8 text encoder (9.2 GB) is enough for ComfyUI; TensorFold's own engines keep the bf16 one."""
+
+    def lay(*parts):
+        for part in parts:
+            (tmp_path / part).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / part).write_bytes(b"x")
+
+    dit, bf16, vae = music.WEIGHTS
+    int8 = music.TEXT_ENCODERS[1]
+    lay(dit, vae)
+    assert music.comfy_missing(tmp_path) == [" or ".join(music.TEXT_ENCODERS)]
+    lay(int8)
+    assert music.comfy_missing(tmp_path) == [] and music.has_comfy_weights(tmp_path)
+    assert not music.has_weights(tmp_path)  # the TensorFold engines still need bf16
+    lay(bf16)
+    assert music.has_weights(tmp_path)

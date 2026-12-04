@@ -376,7 +376,7 @@ It needs the local model (Settings → Brains & tools) and nothing else: no acco
 If a render is using the memory the model waits and tries again. **Settings → Presets & preferences → Describe new clips
 automatically** turns it off. The descriptions are kept in `library/captions.json` in the studio folder.
 
-### Library actions: Turnaround sheet, Upscale, Remove a person
+### Library actions: Turnaround sheet, Upscale, Remove a person, Fix faces
 
 Three LoRAs of the hub each do one job that is not "make a clip", through a workflow their authors built. The Library
 has a button for each, under the file it works on, and queues it like any render. On a DGX Spark each runs its
@@ -390,6 +390,7 @@ bfloat16. Credit and licences: [CREDITS.md](../CREDITS.md), [THIRD_PARTY_NOTICES
 | **keys-HDR LORA** (HDR finish) | a clip | The clip graded very bright and contrasty and written as real HDR (BT.2020, HLG, 10-bit HEVC) with an SDR copy; its own sound stays. A grade on the processor with no model: it adds no detail. Finish a joined film as one clip. | ITU-R BT.2100 / ARIB STD-B67 (the HLG curve), FFmpeg and x265 |
 | **Upscale** | a clip | The clip made larger and sharper: a latent upscale, then one light re-draw in tiles that the clip itself guides. Motion, mouths and the clip's own sound stay. | Video Upscaler LoRA and H3 Video Upsampler by dntpi; latent upscaler by LBH-123-AI | yes: the same nodes on the Mac's ComfyUI (`oneshot-setup.sh --upscale`) | yes |
 | **Remove a person** | a clip | One person taken out and the background drawn again. The person is found from a few words and followed through the clip; "1. Find the person" shows the mask alone first. | Person Remover LoRA and H3 Relay by Akatz Labs; SAM 3.1 by Meta | yes: SAM 3.1 and the H3 Relay nodes on the Mac's ComfyUI (`oneshot-setup.sh --remove`) | yes |
+| **Fix faces** | a clip and a face picture | The face drawn again close up: found and followed on every frame, cropped to a square it fills, redrawn by MiniMax H3 Ref2VA from the face picture at half strength inside the face's mask only, restored by VOSR 2.0 and stitched back with a feathered, colour-matched edge. The rest of the picture and the clip's own sound stay. One person: with several, the largest face is followed. | H3 FaceRefine by Carasibana; MaskVidExperiments by drozbay; VOSR 2.0 by CSWRY (nodes by ylchen333); YOLOv8 face detector by Bingsu; SAM 3.1 by Meta | no (not wired on a Mac's ComfyUI) | yes (Linux card; `spark/setup-workflows.sh`, 7 GB more) |
 
 **Turnaround.** The LoRA's own instruction, "the camera orbits the subject of `<Picture 1>` ninety degrees
 clockwise", was read as a roll of the picture on some seeds, on both engines (the model without the LoRA always reads
@@ -410,6 +411,20 @@ four frames away), and so is a frame that is a different picture altogether; wha
 job. The upscaler's and the remover's node packs each
 replace the layout of H3's packed sequence when they first run and do not share a server: after one of the two
 actions the other starts ComfyUI again, which costs the model load.
+
+**Fix faces.** The graph is the 2026-11-18 "MiniMax H3 R2V perfect face refine" ComfyUI workflow from its face pass
+on, with its settings: crops of 768 (512 and 640 offered), crop 2.5 times the face's height, 8 passes of Euler on the
+beta schedule at denoise 0.5, SAM 3.1 asked for "face", the mask cleaned (shrink 12, at least 4 frames, grown 16) and
+grown 36 points on the latent grid, the sound's latent kept untouched, VOSR 2.0 at x1 in tiles of 512, and the stitch
+pasting the face only (dilation 24, feather 24, full colour match, frames without a face faded out). Two changes:
+identity tracking is off (it needs insightface, not installed; one person is followed by continuity), and the clip is
+cut to the longest length MiniMax H3 draws (17n + 5 frames) and given silence when it has no sound. Measured once
+(2026-11-18, RTX 5060 Ti 16 GB beside 31 GB of RAM, int8 Ref2VA): a 5 s 864x480 clip, a woman whose face is about 45
+points tall, took 411 s through the app (399 s in ComfyUI, models loaded from nothing). The crops came back clearly
+sharper (hair, a necklace, skin), but at that size most of it is lost when the face is pasted back, the clip's own
+features (a crooked mouth) were kept rather than drawn toward the picture at 0.5, and one stretch showed a faint
+ghost of glasses around the eyes. Look at the crops (kept beside the result) before using it; try the stronger
+re-draw or another seed for a face that is wrong, not only soft.
 
 ![A turnaround sheet in the Library](../samples/ui_action_turnaround.png)
 
@@ -510,13 +525,16 @@ fully local: FLUX3-K draws the first frame where Openjutsu used a paid picture s
 3. Choose **the part**: where it starts and how long it is (5 to 15 seconds).
 4. Choose **Fast** (480p, the default) or **High** (768p), and leave **Put the character in the first frame first** on: the
    picture model draws the character into the part's first frame and the swap starts from that frame (FLUX3-K Fast,
-   or Qwen-Image-2.1 where FLUX3-K is not installed). A **direction** (optional) adds your own words.
+   or Qwen-Image-2.1 where FLUX3-K is not installed). A **direction** (optional) adds your own words. **Who is swapped** (optional) takes a few words for one of several
+   people ("man in a blue jacket"), or their number (see *Several people* below).
 5. Press **Swap the character**. The job card shows the stages: the part, finding the person, following them, the
    first frame, each window, and the assembly. The result is in the Library (`renders/<job>.mp4`), beside the part
    with the swapped person tinted green, so you can see who was swapped, and the first frame it started from.
 
 How it works: SAM 3.1 finds the people in the part's first frame and the largest one is swapped; it follows them
-through the part, and the mask is grown by 64 pixels so hair, hands and the outfit's edges are inside it. Only that
+through the part, and the mask is grown by a margin of the person's own size on each frame (about a third of their
+width, at most 64 pixels) so hair, hands and the outfit's edges are inside it without taking in the people beside
+someone far from the camera. Only that
 person is drawn again: the rest of each frame is the clip's own. MiniMax H3 Ref2VA with Akatz Labs' Character Swap
 LoRA and LightX2V's 8-step Turbo LoRA draws the person, 8 passes a window, in windows of at most 124 frames (5.2 s),
 each starting with the last 18 frames of the window before so the joins hold: 106 new frames a window after the first.
@@ -545,12 +563,46 @@ TensorFold's int8 engine (the one FastH3 runs on) can run these blocks too, with
 (`spark/patches/tensorfold-h3-gateless.patch`, not part of the install). Measured, it is no faster here: FastH3's speed
 is its sparse attention, which those weights drive, and on 54,500 rows a dense pass took 72 s against ComfyUI's 67 s.
 
+**The character's picture at full size.** By default the picture reaches the model scaled down to the part's size.
+A large reference sheet (a full figure beside a close-up) then arrives with its face very small, and the swap can
+come back barely changed. Where the memory guard warns instead of refusing (a small card), *Use the character's
+picture at full size* is offered and on: the model reads the picture at up to 2048 pixels on its short side.
+It is slower, and not measured on a DGX Spark, which keeps the scaled picture: there, crop the sheet to one view of
+the character before you upload it.
+
+**Several people.** One job swaps up to four people, each with a picture of their own:
+
+1. Choose the part and the quality, then press **Number the people**. A job of its own (SAM 3.1 alone) follows
+   everyone through the part, also people who come into view after the first frame, and shows the frame with the
+   most of them in view, each tinted and numbered (a second and third frame under it for people who are not in
+   that one). At most nine people are numbered. The numbers hold for that start, length and quality: number them
+   again after changing any.
+2. Under **Who is swapped** type the person's number (or a few words, as before), and choose their character.
+3. Press **Add another person** for each further one: a picture, a number or a few words, and a direction of their
+   own. Press **Swap 2 people** (or 3, or 4).
+
+Every chosen person is followed through the clip's own frames first. Then the swaps run one after another, each on
+the result of the one before, so each person is one more whole swap in time (a 5 s Fast swap of two people: about
+11 min by the measured stages of one). A person picked by number is drawn in a crop of the frame around them (one
+box for the whole part, drawn at no more pixels than the frame has, so it asks no more memory than one swap) and
+only their mask is pasted back with a soft edge: everything else stays the clip's own pixels however many swaps
+there are. A person who comes into view
+later is left alone until then: no first-frame picture is drawn for them, and a window they are not in is not
+made. Where two chosen people stand close, each one's mask leaves the other out. The part beside the result
+shows each swapped person in a colour of their own. This is the chain of Noncoder's MiniMax H3 Multi Swap workflow
+for ComfyUI, made inside the studio; its pose control, second picture and timed cuts are not in it. The crop and
+the paste are new and have not been measured on a DGX Spark yet: one person with no number is still made as
+before, on the whole frame.
+
 Limits:
 
 - **One continuous shot.** A part with a hard cut in it is refused (choose a part before or after the cut).
+- **Each person once.** Two swaps that name the same person are refused. A person named by a few words (or by
+  nothing) is looked for in the first frame; a person named by number may come into view later.
 - **A person in the first frame.** A part that opens on nobody (a title, a fade from black) is refused before
   anything is drawn.
-- **The largest person is swapped** when several are in the first frame.
+- **The largest person is swapped** when several are in the first frame, unless **Who is swapped** describes
+  another in a few words (clothes, position); the green-tinted part beside the result shows who was followed.
 - A clip without sound gives a result without sound. Lip sync and identity can still drift on long parts: the model
   is an experimental one.
 
@@ -558,7 +610,7 @@ Needs: a DGX Spark (or another CUDA machine) with MiniMax H3 Ref2VA, and `bash o
 Ref2VA when it is not there, Akatz Labs' Character Swap LoRA v1.5, LightX2V's 8-step Turbo LoRA and SAM 3.1, about
 2.1 GB beside Ref2VA; ticked in the installer's checklist). Not on a Mac. MiniMax H3 and the LoRA are under the
 MiniMax H3 Community License, which does not cover use in the EU, the UK, South Korea or the US; the panel says so
-beside the button. Agents have it as `swap_character` (clip, picture, start, seconds, quality, direction); over the
+beside the button. Agents have it as `swap_character` (clip, picture, start, seconds, quality, direction, person); over the
 API it is `POST /api/jobs {kind: "swap", params: {video, image, start, seconds, quality, anchor, direction, seed}}`.
 
 ### Clearing prompts and deleting clips

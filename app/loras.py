@@ -100,10 +100,16 @@ def token() -> str:
     return hf_gate.token()
 
 
+# what a LoRA is for (a recipe's `target`): the video model, Qwen-Image-2.1's edit, or MiniMax H3 Image's edit
+TARGETS = {"video": "MiniMax H3", "image": "Qwen-Image-2.1", "h3-image": "MiniMax H3 Image"}
+
+
 def check(path: Path, target: str = "video") -> int:
     """The number of adapted modules, after making sure the file is a low-rank LoRA for MiniMax H3's transformer, in
     any of the layouts LoRAs are published in (lora_layout.py). An image LoRA (`target: image`) is one for
-    Qwen-Image-2.1's transformer, whose blocks are named transformer_blocks.N."""
+    Qwen-Image-2.1's transformer, whose blocks are named transformer_blocks.N. A MiniMax H3 Image LoRA (`target:
+    h3-image`) has the video transformer's layout (blocks.N.attn / blocks.N.mlp, the same sizes), so it is checked
+    as one."""
 
     names = list(lora_layout.header(path)[0])
     if target == "image":
@@ -310,7 +316,7 @@ def attach(home: Path, pack: Path, spark: bool):
         """Read as its author wrote it on both machines: a LoRA for the image model, and on a Mac one that a Library
         action runs on the Mac's ComfyUI (Upscale, Remove a person: actions.py), as a Spark's ComfyUI reads it."""
 
-        return any(r["id"] == lora_id and (r.get("target") == "image" or (not spark and r.get("action") in ("upscale", "remove")))
+        return any(r["id"] == lora_id and (r.get("target") in ("image", "h3-image") or (not spark and r.get("action") in ("upscale", "remove")))
                    for r in recipes())
 
     def ready(lora_id: str) -> Path:
@@ -437,17 +443,20 @@ def attach(home: Path, pack: Path, spark: bool):
                 strength = float(body.get("strength") or 1.0)
             except (TypeError, ValueError):
                 raise HTTPException(400, "strength is a number")
+            target = str(body.get("target") or "video")
+            if target not in TARGETS:
+                raise HTTPException(400, "target is " + ", ".join(TARGETS))
             recipe = {"id": lora_id, "name": name, "author": (body.get("author") or "").strip(), "url": url,
                       "page": (body.get("page") or "").strip(), "trigger": (body.get("trigger") or "").strip(),
                       "styles": {str(k).strip(): str(v).strip() for k, v in styles.items() if str(k).strip() and str(v).strip()},
-                      "strength": strength, "base": "MiniMax H3", "licence": (body.get("licence") or "").strip(),
-                      "notes": (body.get("notes") or "").strip()}
+                      "strength": strength, "base": TARGETS[target], "licence": (body.get("licence") or "").strip(),
+                      "notes": (body.get("notes") or "").strip(), **({"target": target} if target != "video" else {})}
             if upload:
                 given = (home / upload).resolve()
                 if home.resolve() not in given.parents or not given.is_file():
                     raise HTTPException(400, "the uploaded file is not in the studio's folder")
                 try:
-                    check(given)
+                    check(given, target)
                     shutil.move(str(given), source(lora_id))
                     prepare(lora_id)
                 except (ValueError, RuntimeError) as error:
@@ -498,7 +507,11 @@ def attach(home: Path, pack: Path, spark: bool):
         for item in picked or []:
             recipe = find(str(item.get("id")))
             if recipe.get("target", "video") != target:
-                raise HTTPException(400, f"{recipe['name']} is a LoRA for " + ("pictures: use it in Create, Edit a picture" if target == "video" else "clips, not for the image model"))
+                made_for = recipe.get("target", "video")
+                raise HTTPException(400, f"{recipe['name']} is a LoRA for " + (
+                    "clips, not for a picture model" if made_for == "video" else
+                    "pictures: use it in Create, Edit a picture" if target == "video" else
+                    TARGETS[made_for] + "'s edits: pick that picture model for it"))
             if not ready(recipe["id"]).is_file():
                 raise HTTPException(400, f"the LoRA {recipe['name']} is not installed: install it in the LoRA hub first")
             try:

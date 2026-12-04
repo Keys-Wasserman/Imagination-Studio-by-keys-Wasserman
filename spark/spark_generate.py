@@ -114,6 +114,23 @@ ENGINE_LIB = (Path(os.environ.get("TF_H3_LIB") or PREFIX / "tf-h3" / "tf_h3.dll"
 
 FASTH3 = {"bf16": "fastvideo_fasth3_8step_v2_pruned_bf16.safetensors",
           "int8": "fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors"}
+
+
+def fasth3_file(weights: str) -> Path:
+    """Where ComfyUI reads FastH3's transformer of these weights on this install."""
+
+    return MODELS / "FastH3-Comfy" / "diffusion_models" / FASTH3[weights]
+
+
+def default_weights() -> str:
+    """The FastH3 file a clip renders on when SPARK_WEIGHTS does not say: bf16, or int8 where a small-card install
+    (oneshot-setup-rtx-6000.sh --small, docs/small-cards.md) fetched the 8-bit file only."""
+
+    if MAC or WINDOWS:
+        return "bf16"
+    if not fasth3_file("bf16").is_file() and fasth3_file("int8").is_file():
+        return "int8"
+    return "bf16"
 # MiniMax H3 Ref2VA: reference pictures hold a face or a subject through the clip. The adapter (LightX2V's Ref2VA Turbo,
 # 4 passes) is merged at run time, which only works on the bf16 file: on the 8-bit one the weights are rotated and an
 # adapter added to them silently spoils the picture. Without the adapter the 8-bit file runs the full 20 steps.
@@ -138,7 +155,64 @@ if MAC:
     H3_TEXT = MAC_FILES["text"]
     H3_VAE = MAC_FILES["vae"]
 QWEN = "qwen_image_2.1_turbo_bf16.safetensors"   # Qwen-Image-2.1-Turbo, the 8-step checkpoint
+# the same checkpoint in Comfy-Org's 8-bit (int8, rotated) form, 7.3 GB in place of 14: what a small-card install
+# fetches (oneshot-setup-rtx-6000.sh --small, docs/small-cards.md), and whole on a 16 GB card
+QWEN_INT8 = "qwen_image_2.1_turbo_int8_convrot.safetensors"
 QWEN_BASE = "qwen_image_2.1_bf16.safetensors"    # the 40-step base model, only when it has been downloaded
+
+
+def default_text_encoder() -> str:
+    """The H3 text encoder a clip uses when TEXT_ENCODER does not say: "regular" (H3_TEXT, Comfy-Org's int8 file), or,
+    where that file is not here and exactly one other build of the same encoder is (qwen3vl_32b_minimax_h3_*, such as
+    an NVFP4 one a small-card install kept in place of the 27 GB download), that file's name."""
+
+    if MAC or WINDOWS:
+        return "regular"
+    folder = MODELS / "FastH3-Comfy" / "text_encoders"
+    if (folder / H3_TEXT).is_file():
+        return "regular"
+    # a part of the encoder (a "generation_tail_50_63" file holds layers 50 to 63 only) is not a build of it
+    others = sorted(p.name for p in folder.glob("qwen3vl_32b_minimax_h3_*.safetensors")
+                    if p.is_file() and p.name != H3_TEXT and "tail" not in p.name.lower())
+    return others[0] if len(others) == 1 else "regular"
+
+
+def ready_h3_text_encoder() -> str:
+    """The complete H3 text encoder ComfyUI can load, including one on an extra model path.
+
+    A small-card install may keep its NVFP4 file elsewhere while the normal
+    FastH3-Comfy link has disappeared. ComfyUI's own list is authoritative.
+    """
+
+    have = call("/object_info/CLIPLoader")["CLIPLoader"]["input"]["required"]["clip_name"][0]
+    if H3_TEXT in have:
+        return H3_TEXT
+    regular = "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+    if H3_TEXT != regular:
+        sys.exit(f"ComfyUI does not list the selected H3 text encoder {H3_TEXT}")
+    complete = [name for name in have
+                if name.rsplit("/", 1)[-1].startswith("qwen3vl_32b_minimax_h3_")
+                and name.endswith(".safetensors") and "tail" not in name.lower()]
+    if len(complete) == 1:
+        return complete[0]
+    if not complete:
+        sys.exit("ComfyUI does not list a complete MiniMax H3 text encoder")
+    sys.exit("ComfyUI lists several MiniMax H3 text encoders; choose one in the Studio before rendering")
+
+
+def qwen_file() -> str:
+    """The Qwen-Image-2.1-Turbo file a picture renders on: SPARK_IMAGE_WEIGHTS=bf16|int8 when set; else the bf16 file,
+    or the 8-bit one where it is the only one here (a small-card install)."""
+
+    said = os.environ.get("SPARK_IMAGE_WEIGHTS", "").strip().lower()
+    if said in ("bf16", "int8"):
+        return QWEN if said == "bf16" else QWEN_INT8
+    if MAC or WINDOWS:
+        return QWEN
+    folder = MODELS / "Qwen-Image-2.1-Comfy" / "diffusion_models"
+    if not (folder / QWEN).is_file() and (folder / QWEN_INT8).is_file():
+        return QWEN_INT8
+    return QWEN
 QWEN_TEXT = "qwen3vl_8b_int8_convrot.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 # the schedule saved with the Turbo checkpoint (model_index.json, sample_sigmas), then zero
@@ -153,7 +227,10 @@ FLUX3 = {"flux3k-fast": ("flux3-image-klein-bf16.safetensors", 16, 1.0),
 # BFL's names until 2026-10-17, the same files (same SHA-256): an install made before then has these until the setup renames them
 FLUX3_OLD = {"flux3-image-klein-bf16.safetensors": "flux3_image_klein_sd_bf16.safetensors",
              "flux3-image-klein-base-bf16.safetensors": "flux3_image_klein_base_bf16.safetensors"}
-FLUX3_TEXT = "qwen3vl_4b_bf16.safetensors"
+# the distilled checkpoint in 8-bit (int8, rotated) form, 5.4 GB in place of 11: what a small card (16 GB) keeps; there is
+# no 8-bit base checkpoint, so Full needs its bf16 file
+FLUX3_INT8 = {"flux3-image-klein-bf16.safetensors": "flux3_image_klein_int8_convrot.safetensors"}
+FLUX3_TEXT ="qwen3vl_4b_bf16.safetensors"
 FLUX3_UPSAMPLER = "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors"
 FLUX3_VAE = "flux2-vae.safetensors"
 # MOSS-Image (OpenMOSS, Apache 2.0) on ComfyUI's own MOSS-Image support (v0.42.0): the SFT checkpoint, its Qwen3.5 9B
@@ -165,6 +242,9 @@ FLUX3_VAE = "flux2-vae.safetensors"
 MOSS_DIR = "MOSS-Image-Comfy"
 MOSS = {"moss-image": ("moss_image_sft_bf16.safetensors", 25, 2.5)}
 MOSS_TEXT = "qwen3.5_9b_bf16.safetensors"
+# the same checkpoint and encoder in 8-bit (int8, rotated) form, 5 GB and 9 GB in place of 10 and 19: a small card's files
+MOSS_INT8 = {"moss_image_sft_bf16.safetensors": "moss_image_sft_int8_convrot.safetensors"}
+MOSS_TEXT_INT8 = "qwen3.5_9b_int8_convrot.safetensors"
 MOSS_VAE = "flux2-vae_small.safetensors"
 MOSS_NEGATIVE = "nsfw, worst quality, bad anatomy, watermark, jpeg artifact"
 # MiniMax-H3-Image (MiniMax, the MiniMax-H3-Image Community License) on ComfyUI's own support (v0.45.1): the pruned
@@ -179,6 +259,50 @@ H3IMAGE = {"h3-image": ("minimax_h3_image_pruned_int8_convrot.safetensors", 6, 1
 H3IMAGE_TEXT = H3_TEXT
 H3IMAGE_VAE = "minimax_h3_image_vae_fp16.safetensors"
 H3IMAGE_MULTIPLE = 32
+# a small card's install keeps the w4a8 checkpoint (12.5 GB) in place of the int8 one; H3IMAGE_WEIGHTS=<file name>
+# chooses outright. The text encoder is MiniMax H3's own, chosen as a clip's is (default_text_encoder: an NVFP4 build
+# where Comfy-Org's int8 file is not here).
+H3IMAGE_SMALL = ("minimax_h3_image_pruned_w4a8.safetensors",)
+
+
+def _small_card_file(folder: Path, name: str, small: str | None) -> str:
+    """name, or its 8-bit counterpart where only that one is here (a small-card install); SPARK_IMAGE_WEIGHTS=bf16|int8
+    chooses outright."""
+
+    said = os.environ.get("SPARK_IMAGE_WEIGHTS", "").strip().lower()
+    if not small or MAC:
+        return name
+    if said in ("bf16", "int8"):
+        return name if said == "bf16" else small
+    return small if not (folder / name).is_file() and (folder / small).is_file() else name
+
+
+def moss_unet(model: str = "moss-image") -> str:
+    name = MOSS[model][0]
+    return _small_card_file(MODELS / MOSS_DIR / "diffusion_models", name, MOSS_INT8.get(name))
+
+
+def moss_text() -> str:
+    return _small_card_file(MODELS / MOSS_DIR / "text_encoders", MOSS_TEXT, MOSS_TEXT_INT8)
+
+
+def _first_present(folder: Path, names: tuple[str, ...]) -> str:
+    """The first of names that is in folder (H3IMAGE_WEIGHTS=<file name> chooses outright), else the first name."""
+
+    said = os.environ.get("H3IMAGE_WEIGHTS", "").strip()
+    if said in names:
+        return said
+    return next((name for name in names if (folder / name).is_file()), names[0])
+
+
+
+def h3image_unet(model: str = "h3-image") -> str:
+    return _first_present(MODELS / H3IMAGE_DIR / "diffusion_models", (H3IMAGE[model][0], *H3IMAGE_SMALL))
+
+
+def h3image_text() -> str:
+    chosen = default_text_encoder()
+    return H3IMAGE_TEXT if chosen == "regular" else chosen
 
 
 def call(path, data=None):
@@ -254,6 +378,28 @@ def fits_or_exit(args, lora: bool = False, references: bool = False, base: bool 
         print("[tensorfold] memory warning: " + found["warning"], flush=True)
     if not found["fits"]:
         sys.exit("refused before anything was loaded: " + found["reason"])
+
+
+# ComfyUI refuses an upload over 100 MB (413 Request Entity Too Large, its --max-upload-size). A reference video is
+# kept without loss (prepared_video), and a long one at a large size passes that: 15 s at 1344x768 is several hundred
+# MB. The server is on this machine, so such a file is linked into its input folder instead (as spark_swap.put does).
+UPLOAD_MOST = 90 * 1024 * 1024
+
+
+def upload_or_link(path: str) -> str:
+    """The name ComfyUI's loader wants for this file: uploaded when small, else put in its input folder directly."""
+
+    if Path(path).stat().st_size <= UPLOAD_MOST:
+        return upload(path)
+    folder = Path(os.environ.get("SPARK_COMFY_INPUT") or PREFIX / "ComfyUI" / "input")
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"studio_{uuid.uuid4().hex[:10]}{Path(path).suffix.lower()}"
+    try:  # a hard link: the loaders refuse a symbolic link that leads out of the folder
+        os.link(Path(path).resolve(), folder / name)
+    except OSError:  # another file system
+        shutil.copy(path, folder / name)
+    UPLOADED.append(name)  # taken out again by forget_uploads
+    return name
 
 
 def upload(image: str) -> str:
@@ -416,6 +562,24 @@ class Saved(dict):
 HEADROOM_DB, PEAK_DBFS, SOUND_BITRATE = 12, -1.0, "256k"
 
 
+def release_before_decode(workflow: dict, enabled: bool) -> None:
+    """Opt in to unloading H3 after sampling, before both video and audio decode."""
+
+    if not enabled:
+        return
+    try:
+        node = call("/object_info/StudioDecodeRelease").get("StudioDecodeRelease")
+    except OSError:
+        node = None
+    if not node:
+        sys.exit("the Studio decode-release node is unavailable: restart this Studio's ComfyUI server")
+    workflow["98"] = {"class_type": "StudioDecodeRelease", "inputs": {"samples": ["12", 0]}}
+    for key in ("13", "14"):
+        if workflow.get(key, {}).get("inputs", {}).get("samples") == ["12", 0]:
+            workflow[key]["inputs"]["samples"] = ["98", 0]
+    print("[tensorfold] releasing the H3 model before VAE decode (experimental)", flush=True)
+
+
 def save_sound(workflow: dict, audio: list, prefix: str) -> None:
     """Add the lossless copy of the decoded sound to a workflow (nodes 17 and 18)."""
 
@@ -512,6 +676,36 @@ def fetch(item: dict, target: Path) -> None:
         target.write_bytes(reply.read())
 
 
+def own_transformer(args, loras=()) -> str:
+    """A video model file of the user's own choosing (--transformer, SPARK_TRANSFORMER): another build of FastH3 or of
+    MiniMax H3 Ref2VA in ComfyUI's diffusion_models folder (a 4-bit or 6-bit one, a hybrid), as ComfyUI lists it; ""
+    for the regular file. ComfyUI's own blocks run it, and nothing about it is measured here. A LoRA goes on a bf16 or
+    an 8-bit (int8) build (LORA_WEIGHTS); a 4- or 6-bit one is refused with it."""
+
+    asked = (getattr(args, "transformer", "") or "").strip()
+    if asked in ("", "regular"):
+        return ""
+    listed = call("/object_info/UNETLoader")["UNETLoader"]["input"]["required"]["unet_name"][0]
+    name = next((one for one in (asked, f"H3/{asked}") if one in listed), None)
+    if name is None:
+        sys.exit(f"ComfyUI does not list the video model {asked}")
+    if loras and not lora_weights(name):
+        sys.exit(f"a LoRA goes on a bf16 or an 8-bit (int8) video model, and {name} is neither (its 4- or 6-bit "
+                 "packing is not checked with a LoRA): render without the LoRA, or on the regular or an int8 model")
+    print(f"[tensorfold] video model: {name} (a file of your own choosing, on ComfyUI's own blocks: not measured here)", flush=True)
+    return name
+
+
+# The weight files a LoRA goes on. ComfyUI (v0.45, comfy-kitchen 0.2.41) puts a LoRA on an 8-bit layer by unpacking
+# it to float, adding the LoRA and packing it again; the rotated int8 format (convrot) is un-rotated when unpacked.
+# Checked on a 512x1024 layer: unpacked within 0.8% of the original, a rank-16 LoRA kept whole (cosine 1.000) through
+# the repacking. Under ComfyUI v0.42 it was merged into the rotated weights and spoiled the clip, so the bf16 file was
+# required. 4- and 6-bit packings (w4a8, w6a8, nvfp4) are not checked and are refused with a LoRA.
+def lora_weights(name: str) -> bool:
+    low = Path(name).name.lower()
+    return "bf16" in low or ("int8" in low and not any(tag in low for tag in ("w4a", "w6a", "nvfp4", "fp4")))
+
+
 def installed(kind: str, name: str) -> bool:
     """Whether ComfyUI lists a model file (it reads its folders again on every call)."""
 
@@ -521,6 +715,26 @@ def installed(kind: str, name: str) -> bool:
 
 # MiniMax's limits for one Ref2VA request, the same as on the Mac (h3_generate.py)
 PICTURE_LIMIT, VIDEO_LIMIT, AUDIO_LIMIT, TOTAL_LIMIT = 9, 3, 3, 12
+REFMOD_LIMIT = 8  # Load H3 RefMods' slots
+
+
+def refmods_of(given: list[str]) -> list[tuple[str, float]]:
+    """(name, strength) of each --refmod NAME[:STRENGTH]; a name may hold spaces and a subfolder (celebs/alice)."""
+
+    out = []
+    for one in given:
+        name, _, strength = one.rpartition(":") if ":" in one else (one, "", "")
+        try:
+            value = float(strength) if strength else 1.0
+        except ValueError:
+            name, value = one, 1.0
+        name = name.strip().removesuffix(".safetensors")
+        if not name or not 0.0 < value <= 1.0:
+            sys.exit(f"--refmod is NAME or NAME:STRENGTH with a strength above 0 and at most 1, got {one}")
+        out.append((name, value))
+    if len(out) > REFMOD_LIMIT:
+        sys.exit(f"at most {REFMOD_LIMIT} RefMods, got {len(out)}")
+    return out
 CLIP_SECONDS, TOTAL_SECONDS, CLIP_TOLERANCE = (2.0, 15.0), 15.0, 0.05
 ASPECT_LIMIT = 4.0  # a reference video is between 1:4 and 4:1
 MODEL_SHORT_EDGE, MODEL_MAX_PIXELS, REFERENCE_MULTIPLE = 768, 768 * 1344, 32
@@ -698,7 +912,8 @@ def reference(args) -> None:
             sys.exit(f"at most {limit} reference {kind}, got {len(files)}")
     if len(pictures) + len(videos) + len(audios) > TOTAL_LIMIT:
         sys.exit(f"at most {TOTAL_LIMIT} references in all, got {len(pictures) + len(videos) + len(audios)}")
-    if audios and not (pictures or videos):
+    mods = refmods_of(args.refmod)
+    if audios and not (pictures or videos or mods):
         sys.exit("a reference audio clip needs a reference picture or video beside it: the model does not take sound alone")
     if args.first_frame or args.last_frame:
         sys.exit("references and --first-frame / --last-frame do not combine: the reference model has no keyframe input")
@@ -733,7 +948,27 @@ def reference(args) -> None:
     mode = args.ref_mode
     # a LoRA (the Turbo adapter, or one from the hub) is merged at run time, which needs the bf16 file: merged into
     # the 8-bit file's rotated weights it corrupts the clip without an error
+    if mode == "turbo" and not loras and not installed("unet", REF2VA["bf16"]) and installed("unet", REF2VA["int8"]):
+        # a small-card install (docs/small-cards.md) holds the 8-bit file only: the model's own 20 passes on it
+        print("[tensorfold] the Ref2VA Turbo adapter merges into the bf16 transformer, which this install does not have "
+              "(the 8-bit file only): rendering the model's 20 passes instead", flush=True)
+        mode = "full"
+        if args.steps == 4:
+            args.steps = None
     name = REF2VA["bf16"] if mode == "turbo" or loras or not installed("unet", REF2VA["int8"]) else REF2VA["int8"]
+    if loras and not installed("unet", REF2VA["bf16"]) and installed("unet", REF2VA["int8"]):
+        name = REF2VA["int8"]  # a small-card install: the LoRA goes on the 8-bit file (lora_weights)
+        print("[tensorfold] LoRA on the 8-bit Ref2VA weights (the bf16 file is not installed here)", flush=True)
+    chosen = own_transformer(args, loras)
+    if chosen:
+        if mode == "turbo":
+            # the adapter is merged at run time into the bf16 file: on another build it would spoil the picture
+            print("[tensorfold] the Ref2VA Turbo adapter merges into the regular bf16 transformer: rendering the "
+                  "model's 20 passes on the chosen file instead", flush=True)
+            mode = "full"
+            if args.steps == 4:
+                args.steps = None
+        name = chosen
     missing = [f for kind, f in (("unet", name),) + ((("lora", REF2VA_TURBO),) if mode == "turbo" else ()) if not installed(kind, f)]
     if missing:
         sys.exit(f"not installed: {', '.join(missing)} (bash oneshot-setup-spark.sh --ref2va)")
@@ -743,13 +978,13 @@ def reference(args) -> None:
     if mode == "turbo" and steps != 4:
         print(f"[tensorfold] the Ref2VA Turbo adapter was trained for 4 passes; running {steps} as asked", flush=True)
     prompt = prompt_of(args)
-    if not args.ref_plain and not any(tag in prompt for tag in ("<Picture", "<Video")):
+    if not args.ref_plain and (pictures or videos) and not any(tag in prompt for tag in ("<Picture", "<Video")):
         named = [f"<Picture {i + 1}>" for i in range(len(pictures))] or [f"<Video {i + 1}>" for i in range(len(videos))]
         prompt = "Use " + " and ".join(named) + " as the subject. " + prompt
     model = ["1", 0]
     w = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": name, "weight_dtype": "default"}},
-        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": H3_TEXT, "type": "minimax", "device": "default"}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": ready_h3_text_encoder(), "type": "minimax", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": H3_VAE}},
         "5": {"class_type": "VAELoader", "inputs": {"vae_name": H3_AUDIO_VAE}},
         "6": {"class_type": "MiniMaxH3ReferenceToVideo",
@@ -773,7 +1008,7 @@ def reference(args) -> None:
         # <Audio j> right before it), then the audio clips
         for i, ((path, probe), size) in enumerate(zip(probes, sizes)):
             clip, frames = prepared_video(path, size, args.frames, Path(scratch))
-            w[str(40 + i)] = {"class_type": "LoadVideo", "inputs": {"file": upload(str(clip))}}
+            w[str(40 + i)] = {"class_type": "LoadVideo", "inputs": {"file": upload_or_link(str(clip))}}
             w[str(50 + i)] = {"class_type": "GetVideoComponents", "inputs": {"video": [str(40 + i), 0]}}
             w["6"]["inputs"][f"ref_videos.ref_video_{i}"] = [str(50 + i), 0]
             used = frames - (frames - 5) % 17  # the node cuts the count down to 17n + 5
@@ -796,25 +1031,55 @@ def reference(args) -> None:
             sys.exit(f"ComfyUI does not list the LoRA {lora}")
         w[str(80 + index)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": model, "lora_name": lora, "strength_model": strength}}
         model = [str(80 + index), 0]
-        print(f"[tensorfold] LoRA {lora} at {strength:g} on the bf16 Ref2VA weights", flush=True)
+        print(f"[tensorfold] LoRA {lora} at {strength:g} on {name}", flush=True)
+    positive = ["6", 0]
+    if mods:
+        # Luisa (luisacaotica)'s RefMod nodes: the saved references are loaded by name and added to the clip's own
+        # through the model's reference path (Apply H3 RefMod), after MiniMaxH3ReferenceToVideo made the condition
+        info = call("/object_info/MiniMaxH3RefModsLoader").get("MiniMaxH3RefModsLoader")
+        if not info:
+            sys.exit("the studio's ComfyUI has no RefMod nodes (ComfyUI-MiniMaxH3Mod): bash spark/setup-workflows.sh --no-models")
+        listed = info["input"]["required"]["mod_1"][0]
+        empty = next((n for n in listed if n in ("None", "(none)")), "None")
+        loader = {"show_info": False}
+        for slot in range(1, REFMOD_LIMIT + 1):
+            mod, strength = mods[slot - 1] if slot <= len(mods) else (empty, 1.0)
+            if slot <= len(mods) and mod not in listed:
+                sys.exit(f"no RefMod named {mod} in the studio's refmods folders (Load H3 RefMods lists: "
+                         f"{', '.join(n for n in listed if n != empty) or 'none'})")
+            loader.update({f"mod_{slot}": mod, f"strength_{slot}": strength, f"copies_{slot}": 1})
+        w["90"] = {"class_type": "MiniMaxH3RefModsLoader", "inputs": loader}
+        # Apply at its own defaults (a constant curve at full retention, no scrambling): every required input the
+        # node lists, so a new version's added input does not refuse the graph
+        apply = {"conditioning": ["6", 0], "mods": ["90", 0]}
+        for key, spec in call("/object_info/MiniMaxH3RefModApply")["MiniMaxH3RefModApply"]["input"]["required"].items():
+            if key not in apply:
+                options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+                apply[key] = options.get("default", spec[0][0] if isinstance(spec[0], list) and spec[0] else None)
+        w["91"] = {"class_type": "MiniMaxH3RefModApply", "inputs": apply}
+        positive = ["91", 0]
+        print("[tensorfold] RefMods: " + ", ".join(f"{n} at {s:g}" for n, s in mods), flush=True)
     w["10"] = {"class_type": "BasicScheduler", "inputs": {"model": model, "scheduler": "simple", "steps": steps, "denoise": 1.0}}
-    w["11"] = {"class_type": "BasicGuider", "inputs": {"model": model, "conditioning": ["6", 0]}}
+    w["11"] = {"class_type": "BasicGuider", "inputs": {"model": model, "conditioning": positive}}
     guidance = float(os.environ.get("SPARK_REF_CFG") or 1.0)
     if guidance > 1.0:
         # an experiment, not a setting: the checkpoint is guidance-distilled and MiniMax runs it without a negative
         # branch. This runs every pass twice (the prompt, and the same references with an empty prompt).
         w["7"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["6", 0]}}
-        w["11"] = {"class_type": "CFGGuider", "inputs": {"model": model, "positive": ["6", 0], "negative": ["7", 0], "cfg": guidance}}
+        w["11"] = {"class_type": "CFGGuider", "inputs": {"model": model, "positive": positive, "negative": ["7", 0], "cfg": guidance}}
         print(f"[tensorfold] guidance {guidance:g} (experimental: two forwards a pass)", flush=True)
     w["12"] = {"class_type": "SamplerCustomAdvanced",
                "inputs": {"noise": ["8", 0], "guider": ["11", 0], "sampler": ["9", 0], "sigmas": ["10", 0],
                           "latent_image": ["6", 1]}}
+    release_before_decode(w, args.decode_unload)
     save_sound(w, ["14", 0], w["16"]["inputs"]["filename_prefix"] + "_sound")
     cropped = crop_frames(w, args.crop, args.width, args.height) if args.crop else True
     kind = "Ref2VA with the Turbo adapter" if mode == "turbo" else "Ref2VA"
     count = (f"{len(pictures)} reference picture(s)" + (f", {len(videos)} video(s)" if videos else "")
-             + (f", {len(audios)} audio clip(s)" if audios else "") + (", the videos' own sound" if videos and args.ref_video_sound else ""))
-    print(f"[tensorfold] engine: cuda (ComfyUI, MiniMax H3 {kind}, {name.split('pruned_')[1].split('.')[0]}), "
+             + (f", {len(audios)} audio clip(s)" if audios else "") + (", the videos' own sound" if videos and args.ref_video_sound else "")
+             + (f", {len(mods)} RefMod(s)" if mods else ""))
+    build = name.split("pruned_")[1].split(".")[0] if "pruned_" in name else Path(name).stem  # another build: its own file name
+    print(f"[tensorfold] engine: cuda (ComfyUI, MiniMax H3 {kind}, {build}), "
           f"{count}, {steps} passes, generating {args.width}x{args.height}, {args.frames} frames", flush=True)
     for line in said:
         print(f"[tensorfold] reference {line}", flush=True)
@@ -833,6 +1098,7 @@ def reference(args) -> None:
                                         "forwards": steps, "total_s": round(seconds_taken, 1), "frames": args.frames,
                                         "size": [args.width, args.height], "references": len(pictures),
                                         "reference_videos": len(videos), "reference_audios": len(audios),
+                                        "refmods": [[n, s] for n, s in mods],
                                         "loras": [[lora, strength] for lora, strength in loras]}), flush=True)
 
 
@@ -849,22 +1115,27 @@ def video(args) -> None:
             sys.exit(f"--{name} must be a multiple of {step}, got {value}")
     if (args.frames - 5) % 17:
         sys.exit(f"--frames must be 17n + 5 (22, 39, 56, ... 362), got {args.frames}")
-    if args.ref or args.ref_video or args.ref_audio:
+    if args.ref or args.ref_video or args.ref_audio or args.refmod:
         return reference(args)
     base = args.base == "h3"
     if args.steps is None:
         args.steps = 25 if base else 8
     loras = hub_loras(args.lora)
     if loras:
-        # TensorFold's engine merges a LoRA into its int8 weights itself (the TensorFoldH3Blocks node); ComfyUI merges
-        # the LoRA's keys outside the blocks into the bf16 file, never into the 8-bit one (its weights are rotated)
+        # TensorFold's engine merges a LoRA into its int8 weights itself (the TensorFoldH3Blocks node). ComfyUI's own
+        # blocks take the bf16 file, or on a small-card install (the 8-bit file only, docs/small-cards.md) the 8-bit
+        # one: ComfyUI v0.45 unpacks each rotated int8 layer, adds the LoRA and packs it again (lora_weights)
+        small = not (MAC or WINDOWS) and not fasth3_file("bf16").is_file() and fasth3_file("int8").is_file()
         if args.engine == "tensorfold" and not memory_guard.engine_takes_lora(ENGINE_LIB):
             print("[tensorfold] this engine build cannot take a LoRA (spark/build-engine.sh updates it): "
-                  "ComfyUI's own blocks with the bf16 weights", flush=True)
+                  f"ComfyUI's own blocks with the {'8-bit' if small else 'bf16'} weights", flush=True)
             args.engine = "comfy"
-        if args.weights != "bf16":
-            print("[tensorfold] a LoRA renders with the bf16 weights", flush=True)
-        args.weights = "bf16"
+        if small:
+            print("[tensorfold] a LoRA on the 8-bit FastH3 weights (the bf16 file is not installed here)", flush=True)
+        else:
+            if args.weights != "bf16":
+                print("[tensorfold] a LoRA renders with the bf16 weights", flush=True)
+            args.weights = "bf16"
     if base:
         # the undistilled model: ComfyUI's own blocks, dense attention (FastH3's sparse routing is FastH3's), the
         # model's own schedule (video shift 12, audio 3)
@@ -888,15 +1159,18 @@ def video(args) -> None:
     fits_or_exit(args, bool(loras), False, base)
     # a LoRA on the engine needs no server of its own: the node merges it and puts the weights back after
     ensure_server("video" + ("+h3base" if base else "") + ("+lora" if on_comfy else ""))
+    chosen = "" if base else own_transformer(args, loras)
+    if chosen and args.engine == "tensorfold":
+        sys.exit("a video model file of your own runs on ComfyUI's own blocks: SPARK_ENGINE=comfy, or the regular video model")
     if base and not installed("unet", H3_FL2VA):
         sys.exit(f"MiniMax H3's own transformer ({H3_FL2VA}) is not installed: oneshot-setup-spark.sh --h3-base adds it "
                  "(40 GB), or render on FastH3 without --base h3")
     model = ["2", 0]
     w = {
-        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": H3_FL2VA if base else FASTH3[args.weights], "weight_dtype": "default"}},
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": H3_FL2VA if base else chosen or FASTH3[args.weights], "weight_dtype": "default"}},
         # FastH3's schedule: video shift 10, audio shift 3 (fastvideo_inference.json); MiniMax H3's own: 12 and 3
         "2": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["1", 0], "shift_video": 12.0 if base else 10.0, "shift_audio": 3.0}},
-        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": H3_TEXT, "type": "minimax", "device": "default"}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": ready_h3_text_encoder(), "type": "minimax", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": H3_VAE}},
         "5": {"class_type": "VAELoader", "inputs": {"vae_name": H3_AUDIO_VAE}},
         "6": {"class_type": "MiniMaxH3ImageToVideo",
@@ -949,6 +1223,7 @@ def video(args) -> None:
                                                           "denoise": 1.0}}
     w["11"] = {"class_type": "CFGGuider", "inputs": {"model": model, "positive": ["6", 0], "negative": ["7", 0],
                                                      "cfg": 1.0}}
+    release_before_decode(w, args.decode_unload)
     save_sound(w, ["14", 0], w["16"]["inputs"]["filename_prefix"] + "_sound")
     cropped = crop_frames(w, args.crop, args.width, args.height) if args.crop else True
     attention = f"sparse attention {sparsity}" if sparsity > 0 else "dense attention"
@@ -983,11 +1258,14 @@ def flux3_system_prompt(task: str = "t2i") -> str:
 
 
 def flux3_unet(model: str) -> str:
-    """The file of a FLUX3-K model, under BFL's present name, or the old one where only that is on disk."""
+    """The file of a FLUX3-K model, under BFL's present name, or the old one where only that is on disk, or the 8-bit
+    one where only that is (a small-card install)."""
 
     name = FLUX3[model][0]
     folder = MODELS / FLUX3_DIR / "diffusion_models"
-    return FLUX3_OLD[name] if not (folder / name).is_file() and (folder / FLUX3_OLD[name]).is_file() else name
+    if not (folder / name).is_file() and (folder / FLUX3_OLD[name]).is_file():
+        return FLUX3_OLD[name]
+    return _small_card_file(folder, name, FLUX3_INT8.get(name))
 
 
 def flux3_workflow(args, text: str, seed: int, caption: str = "") -> dict:
@@ -1027,10 +1305,11 @@ def flux3_workflow(args, text: str, seed: int, caption: str = "") -> dict:
 def moss_workflow(args, text: str, seed: int) -> dict:
     """MOSS-Image, the layout of ComfyUI's template: the prompt goes to the model as written."""
 
-    unet, steps, cfg = MOSS[args.model]
+    _, steps, cfg = MOSS[args.model]
+    unet = moss_unet(args.model)
     return {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
-        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": MOSS_TEXT, "type": "moss_image", "device": "default"}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": moss_text(), "type": "moss_image", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": MOSS_VAE}},
         "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["3", 0], "text": text}},
         "6": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": args.width, "height": args.height, "batch_size": 1}},
@@ -1044,6 +1323,22 @@ def moss_workflow(args, text: str, seed: int) -> dict:
     }
 
 
+def h3sheet_workflow(args, reference_name: str, seed: int) -> dict:
+    """The author's sheet designer supplies prompt, canvas and optional layout to H3 Image's own conditioning."""
+
+    w = h3image_workflow(args, "character sheet", seed)
+    w["20"] = {"class_type": "LoadImage", "inputs": {"image": reference_name}}
+    w["21"] = {"class_type": "MiniMaxH3ImageCharacterSheetDesigner", "inputs": {
+        "state_json": args.sheet_state, "character_image": ["20", 0],
+        "use_layout_image": bool(args.sheet_layout), "style": args.sheet_style}}
+    inputs = w["5"]["inputs"]
+    inputs.update(prompt=["21", 0], width=["21", 1], height=["21", 2],
+                  **{"images.image_0": ["21", 4]})
+    if args.sheet_layout:
+        inputs["images.image_1"] = ["21", 3]
+    return w
+
+
 # MiniMax Music 3 (lyrics and a style caption to a song with sung vocals, 44.1 kHz stereo) on ComfyUI's own nodes, the
 # layout of ComfyUI's blueprint "Text to Music (MiniMax Music 3)": the text encoder runs MiniMax's autoregressive
 # model (the acoustic conditioning, and where the song ends), the DiT fills it in over 30 Euler steps at CFG 1.7 against
@@ -1052,20 +1347,21 @@ def moss_workflow(args, text: str, seed: int) -> dict:
 MUSIC3_DIR = "MiniMax-Music3-Comfy"
 MUSIC3_DIT = "minimax_music3_dit_fp16.safetensors"
 MUSIC3_TEXT = "minimax_music3_text_encoder_pruned_bf16.safetensors"
+MUSIC3_TEXT_INT8 = "minimax_music3_text_encoder_pruned_int8_convrot.safetensors"  # Comfy-Org's int8 copy, 9.2 GB
 MUSIC3_VAE = "minimax_music3_dav.safetensors"
 MUSIC_RATE, MUSIC_SECONDS = 44100, (10.0, 300.0)  # the app's range; the model takes up to 360 s (9000 frames at 25 a second)
 MUSIC_STEPS, MUSIC_CFG, MUSIC_AR_CFG, MUSIC_TOP_K = 30, 1.7, 1.5, 50  # the blueprint's sampler; the encoder's own defaults
 
 
 def music_workflow(caption: str, lyrics: str, seconds: float, seed: int, steps: int = MUSIC_STEPS, cfg: float = MUSIC_CFG,
-                   ar_cfg: float = MUSIC_AR_CFG, top_k: int = MUSIC_TOP_K, prefix: str = "") -> dict:
+                   ar_cfg: float = MUSIC_AR_CFG, top_k: int = MUSIC_TOP_K, prefix: str = "", text: str = MUSIC3_TEXT) -> dict:
     """The workflow of one song. The encoder's second output is the length the autoregressive model chose (it may end
     the song before ``seconds``): the empty latent takes it, so the DiT never fills silence after the end."""
 
     prefix = prefix or f"studio/music_{uuid.uuid4().hex[:8]}"
     return {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": MUSIC3_DIT, "weight_dtype": "default"}},
-        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": MUSIC3_TEXT, "type": "minimax", "device": "default"}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": text, "type": "minimax", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": MUSIC3_VAE}},
         "5": {"class_type": "MiniMaxMusic3TextEncode", "inputs": {"clip": ["3", 0], "caption": caption, "lyrics": lyrics,
                                                                   "seed": seed, "max_duration": round(seconds, 2),
@@ -1131,14 +1427,18 @@ def music(args) -> None:
         # H3 engine keeps its int8 weights) and the 22 GB of MiniMax Music 3 are not measured side by side
         fresh_server("MiniMax Music 3 starts from a server with nothing else loaded")
     ensure_server("music")
-    missing = [name for name, loader, field in ((MUSIC3_DIT, "UNETLoader", "unet_name"), (MUSIC3_TEXT, "CLIPLoader", "clip_name"),
+    # the text encoder ComfyUI has: bf16 first, else Comfy-Org's int8 copy
+    clips = call("/object_info/CLIPLoader")["CLIPLoader"]["input"]["required"]["clip_name"][0]
+    text = next((name for name in (MUSIC3_TEXT, MUSIC3_TEXT_INT8) if name in clips), MUSIC3_TEXT)
+    missing = [name for name, loader, field in ((MUSIC3_DIT, "UNETLoader", "unet_name"), (text, "CLIPLoader", "clip_name"),
                                                 (MUSIC3_VAE, "VAELoader", "vae_name"))
                if name not in call(f"/object_info/{loader}")[loader]["input"]["required"][field][0]]
     if missing:
         sys.exit(f"not installed: {', '.join(missing)} (bash oneshot-setup-spark.sh --music; a ComfyUI that was running "
                  "before the install needs bash spark/comfy.sh stop)")
-    w = music_workflow(caption, lyrics, args.seconds, args.seed, args.steps, args.cfg, args.ar_cfg, args.top_k)
-    print(f"[tensorfold] engine: cuda (ComfyUI, MiniMax Music 3: DiT fp16, text encoder bf16), up to {args.seconds:g} s, "
+    w = music_workflow(caption, lyrics, args.seconds, args.seed, args.steps, args.cfg, args.ar_cfg, args.top_k, text=text)
+    print(f"[tensorfold] engine: cuda (ComfyUI, MiniMax Music 3: DiT fp16, text encoder "
+          f"{'int8' if text == MUSIC3_TEXT_INT8 else 'bf16'}), up to {args.seconds:g} s, "
           f"seed {args.seed}, {args.steps} steps", flush=True)
     stages: list = []
     item, seconds = render(w, "12", {"5": "ar", "12": "dit"}, stages)
@@ -1350,7 +1650,7 @@ def sound(args) -> None:
 def qwen_image_workflow(args, text: str, seed: int) -> dict:
     """The production Qwen graph, shared with recipe qualification."""
     w = {
-        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": QWEN_BASE if args.base else QWEN,
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": QWEN_BASE if args.base else qwen_file(),
                                                      "weight_dtype": "default"}},
         "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": QWEN_TEXT, "type": "qwen_image", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": QWEN_VAE}},
@@ -1377,15 +1677,17 @@ def qwen_image_workflow(args, text: str, seed: int) -> dict:
     return w
 
 
-def h3image_workflow(args, text: str, seed: int, pictures: tuple[str, ...] = ()) -> dict:
+def h3image_workflow(args, text: str, seed: int, pictures: tuple[str, ...] = (),
+                     loras: tuple[tuple[str, float], ...] = ()) -> dict:
     """MiniMax-H3-Image, the layout of ComfyUI's template: the prompt as written, the checkpoint's own 6 steps, no
     guidance. With ``pictures`` (names ComfyUI was given, spark_generate.upload) it is an edit: the first is the picture
-    to change, <Picture 1> in the prompt, the others its references."""
+    to change, <Picture 1> in the prompt, the others its references. ``loras`` (the hub's "h3-image" ones) go on the
+    model one after another (LoraLoaderModelOnly, as the H3 Image realism workflows load theirs)."""
 
-    unet, steps, cfg = H3IMAGE[args.model]
+    _, steps, cfg = H3IMAGE[args.model]
     w = {
-        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
-        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": H3IMAGE_TEXT, "type": "minimax", "device": "default"}},
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": h3image_unet(args.model), "weight_dtype": "default"}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": h3image_text(), "type": "minimax", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": H3IMAGE_VAE}},
         "5": {"class_type": "MiniMaxH3ImageConditioning", "inputs": {"clip": ["3", 0], "vae": ["4", 0], "prompt": text,
                                                                     "width": args.width, "height": args.height}},
@@ -1400,6 +1702,11 @@ def h3image_workflow(args, text: str, seed: int, pictures: tuple[str, ...] = ())
     for at, name in enumerate(pictures, 1):
         w[str(30 + at)] = {"class_type": "LoadImage", "inputs": {"image": name}}
         w["5"]["inputs"][f"images.image_{at}"] = [str(30 + at), 0]
+    model = ["1", 0]
+    for at, (name, strength) in enumerate(loras):
+        w[str(80 + at)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": model, "lora_name": name, "strength_model": strength}}
+        model = [str(80 + at), 0]
+    w["12"]["inputs"]["model"] = model
     return w
 
 
@@ -1419,19 +1726,31 @@ def image(args) -> None:
         h3image_size(args.width, args.height)
     flux3 = args.model in FLUX3
     ensure_server("flux3" if flux3 else "moss" if args.model in MOSS else "h3image" if args.model in H3IMAGE else "image")
-    text = prompt_of(args)
+    sheet = getattr(args, "sheet_reference", "")  # the character sheet designer's picture (a qualification run has none)
+    if sheet and args.model != "h3-image":
+        sys.exit("--sheet-reference needs --model h3-image")
+    text = "" if sheet else prompt_of(args)
     target = Path(args.output)
     seeds = [int(s) for s in args.seeds.split(",")] if args.seeds else [args.seed]
     if args.model in H3IMAGE:
-        if not installed("unet", H3IMAGE[args.model][0]):
+        if not installed("unet", h3image_unet(args.model)):
             sys.exit("MiniMax-H3-Image is not installed: oneshot-setup-spark.sh --h3-image")
-        for seed in seeds:
-            item, seconds = render(h3image_workflow(args, text, seed), "12")
-            out = target.with_name(f"{target.stem}_s{seed}{target.suffix}") if args.seeds else target
-            fetch(item, out)
-            print("[tensorfold] " + json.dumps({"output": str(out), "engine": ENGINE, "model": args.model,
-                                                "width": args.width, "height": args.height, "seed": seed,
-                                                "steps": args.steps or H3IMAGE[args.model][1], "total_s": round(seconds, 1)}), flush=True)
+        try:
+            reference_name = upload_or_link(sheet) if sheet else ""
+            for seed in seeds:
+                workflow = (h3sheet_workflow(args, reference_name, seed) if reference_name else
+                            h3image_workflow(args, text, seed))
+                item, seconds = render(workflow, "12")
+                out = target.with_name(f"{target.stem}_s{seed}{target.suffix}") if args.seeds else target
+                fetch(item, out)
+                print("[tensorfold] " + json.dumps({"output": str(out), "engine": ENGINE, "model": args.model,
+                                                    "weights": h3image_unet(args.model),
+                                                    "size": "sheet designer" if reference_name else [args.width, args.height],
+                                                    "seed": seed, "steps": args.steps or H3IMAGE[args.model][1],
+                                                    "total_s": round(seconds, 1)}), flush=True)
+        finally:
+            if sheet:
+                forget_uploads()
         return
     if args.model in MOSS:
         for seed in seeds:
@@ -1492,10 +1811,16 @@ def main() -> None:
                         "max: up to 2048 pixels on the short edge, several times slower")
     v.add_argument("--first-frame", default="", help="an image the clip starts from")
     v.add_argument("--last-frame", default="", help="an image the clip ends on (with or without --first-frame)")
-    v.add_argument("--text-encoder", default=os.environ.get("TEXT_ENCODER") or "regular",
-                   help="regular, or the file name of another MiniMax H3 text encoder in ComfyUI's text_encoders folder")
+    v.add_argument("--text-encoder", default=os.environ.get("TEXT_ENCODER") or default_text_encoder(),
+                   help="regular, or the file name of another MiniMax H3 text encoder in ComfyUI's text_encoders folder "
+                        "(the default where the regular file is not here and one other build of it is)")
+    v.add_argument("--decode-unload", action="store_true", default=os.environ.get("STUDIO_DECODE_UNLOAD") == "1",
+                   help="experimental: unload H3 after sampling, before the video and audio VAEs decode")
+    v.add_argument("--transformer", default=os.environ.get("SPARK_TRANSFORMER") or "",
+                   help="the file name of another build of the video model in ComfyUI's diffusion_models folder (FastH3's "
+                        "for a clip from text or a frame, MiniMax H3 Ref2VA's for a clip from references); default: the regular file")
     v.add_argument("--crop", default="", help="WxH centre crop of the finished clip")
-    v.add_argument("--weights", choices=sorted(FASTH3), default=os.environ.get("SPARK_WEIGHTS", "bf16"))
+    v.add_argument("--weights", choices=sorted(FASTH3), default=os.environ.get("SPARK_WEIGHTS") or default_weights())
     v.add_argument("--engine", choices=("tensorfold", "comfy"),
                    default=os.environ.get("SPARK_ENGINE") or ("tensorfold" if ENGINE_LIB.exists() else "comfy"),
                    help="what runs the transformer blocks: TensorFold's CUDA family (the default once "
@@ -1504,6 +1829,10 @@ def main() -> None:
                    help="the transformer of a clip: FastH3 (the default), or MiniMax H3's own first-and-last-frame "
                         "model when it is installed (25 passes by default; what keyframe LoRAs were trained on)")
     v.add_argument("--lora", action="append", default=[], help="a style LoRA, PATH or PATH:STRENGTH (repeat to stack)")
+    v.add_argument("--refmod", action="append", default=[], help=f"a saved RefMod (ComfyUI-MiniMaxH3Mod), NAME or "
+                   f"NAME:STRENGTH, its name as Load H3 RefMods lists it (repeat for up to {REFMOD_LIMIT}): its references "
+                   "are added to the clip's through Apply H3 RefMod; the prompt describes the subject (no <Picture> tag "
+                   "names it)")
     v.add_argument("--ref-plain", action="store_true",
                    help="with references: the prompt as written, without `Use <Video 1> as the subject.` put ahead "
                         "of a prompt that names no reference (a LoRA trained on plain captions, such as line art)")
@@ -1525,6 +1854,10 @@ def main() -> None:
     i.add_argument("--steps", type=int, default=None, help="Qwen's base model (40), FLUX3-K (16 Fast, 50 Full) or MOSS-Image (25)")
     i.add_argument("--cfg", type=float, default=4.0, help="base model only")
     i.add_argument("--negative", default="", help="Qwen's base model; MOSS-Image (default: its template's)")
+    i.add_argument("--sheet-reference", default="", help="character picture for the H3 Image character sheet designer")
+    i.add_argument("--sheet-state", default="", help="the designer's JSON state")
+    i.add_argument("--sheet-style", default="none", help="the designer's rendering style")
+    i.add_argument("--sheet-layout", action="store_true", help="pass the designer's layout guide as a second image")
     i.set_defaults(run=image)
     m = kinds.add_parser("music", help="MiniMax Music 3: lyrics and a style caption to a song (oneshot-setup-spark.sh --music)")
     m.add_argument("--caption", default=""); m.add_argument("--caption-file", default="")

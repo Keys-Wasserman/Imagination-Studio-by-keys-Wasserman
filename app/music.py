@@ -338,10 +338,27 @@ def live_song(entry: dict):
 
 WEIGHTS = ("diffusion_models/minimax_music3_dit_fp16.safetensors", "text_encoders/minimax_music3_text_encoder_pruned_bf16.safetensors",
            "vae/minimax_music3_dav.safetensors")
+# Comfy-Org also publishes the text encoder as int8 (9.2 GB instead of 16.7 GB), which ComfyUI loads as it is: the
+# ComfyUI route takes either (bf16 first); TensorFold's own engines read the bf16 one.
+TEXT_ENCODERS = ("text_encoders/minimax_music3_text_encoder_pruned_bf16.safetensors",
+                 "text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors")
+
+
+def comfy_missing(folder: Path) -> list[str]:
+    """What the ComfyUI route lacks in ``folder``: the DiT, the DAV, and one of the text encoders."""
+
+    missing = [part for part in WEIGHTS if part not in TEXT_ENCODERS and not (folder / part).is_file()]
+    if not any((folder / part).is_file() for part in TEXT_ENCODERS):
+        missing.append(" or ".join(TEXT_ENCODERS))
+    return missing
 
 
 def has_weights(folder: Path) -> bool:
     return all((folder / part).is_file() for part in WEIGHTS)
+
+
+def has_comfy_weights(folder: Path) -> bool:
+    return not comfy_missing(folder)
 
 
 class Comfy:
@@ -399,7 +416,7 @@ class Comfy:
             return "The ComfyUI route runs on a DGX Spark (Linux, CUDA)."
         if not (PREFIX / "ComfyUI" / "comfy_extras" / "nodes_minimax_music.py").is_file():
             return f"The ComfyUI at {PREFIX / 'ComfyUI'} has no MiniMax Music 3 nodes (oneshot-setup-spark.sh moves it to the pinned commit)."
-        missing = [part for part in WEIGHTS if not (self.models / part).is_file()]
+        missing = comfy_missing(self.models)
         if missing:  # ComfyUI reads its own folders: a file found elsewhere is used once linked there (a symlink)
             return f"No MiniMax Music 3 weights at {self.models} (bash oneshot-setup-spark.sh --music, 22 GB)." + voice.found_hint("music3-weights")
         return ""

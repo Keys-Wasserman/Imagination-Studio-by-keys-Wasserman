@@ -100,6 +100,10 @@ repository at a pinned commit when the Studio is installed; none of their code i
   (H3 Contact Sheet, GPL-3.0). The idea is theirs: five still pictures packed where a five-step video would go, so
   the model's consistency along time becomes consistency between views. On a Mac the MLX engine packs and decodes
   the five views the same way (`h3_generate.py --sheet`), written from their description of it.
+- **H3 Image character sheet:** **hideout / ukr8b3g-cmyk**'s H3 Character Sheet Designer (MIT) compiles the view
+  choices, layout guide and prompt. The Studio sends its outputs and the source picture to ComfyUI's native
+  MiniMax H3 Image conditioning. The node is installed separately by `scripts/setup-h3-sheet.sh`; no author code
+  or example artwork is included in this repository. The model is MiniMax H3 Image under its own license.
 - **keys-HDR LORA (the HDR finish):** the HLG curve of ARIB STD-B67 and ITU-R BT.2100 and the colour matrix of ITU-R BT.2087; **x265** by
   MulticoreWare (GPL-2.0, through the machine's own FFmpeg, not shipped here) writes the HEVC. Its tone curve and split
   toning were set against a clip posted on X by hi_personality, measured for brightness and tint only; none of that
@@ -110,12 +114,24 @@ repository at a pinned commit when the Studio is installed; none of their code i
 - **Remove a person:** the Person Remover LoRA and H3 Relay (the windowed removal with its green mask and its relay
   of history frames, GPL-3.0) by Akatz Labs (akatz-ai); the person is found and followed by SAM 3.1 from Meta, in
   the build Comfy-Org repackaged for ComfyUI, under the SAM License.
+- **Fix faces:** the graph is the "MiniMax H3 R2V perfect face refine" ComfyUI workflow (2026-11-18; its maker is not
+  named in the file) from its face pass on. The face is tracked, cropped and stitched back by **Carasibana**'s
+  **ComfyUI-H3-FaceRefine** (MIT), modelled on ltdrdata's Impact Pack FaceDetailer. **PixelAI Labs**' **H3 Face Size Fade**
+  node (MIT) reduces the paste on close-ups and keeps the original face once it is large enough in the frame. The mask is
+  cleaned and brought to MiniMax H3's latent grid by **drozbay**'s **MaskVidExperiments** (GPL-3.0); the redrawn crops are
+  restored by **VOSR 2.0** from **CSWRY** (weights Apache-2.0) through **ylchen333**'s
+  **ComfyUI-VOSR2** nodes (Apache-2.0). The face is found by **Bingsu**'s YOLOv8 face detector (`face_yolov8n.pt`
+  from `Bingsu/adetailer`, Apache-2.0 card) run by **Ultralytics** (AGPL-3.0, installed beside ComfyUI, not shipped
+  here) and masked by SAM 3.1 from Meta; the redraw is **MiniMax H3** Ref2VA.
 - **Character Swap:** the idea and the app it comes from are Comfy Org's **Openjutsu** (comfy-openjutsu, MIT), built
   on **Akatz Labs**' (akatz-ai) H3 Character Swap workflow (MIT) and their **Character Swap LoRA** version 1.5 (MiniMax
   H3 Community License). It runs with **LightX2V**'s 8-step Turbo LoRA for MiniMax H3 (Apache-2.0), **SAM 3.1** from
   Meta for the person (SAM License) and **MiniMax H3** Ref2VA. The settings are the ones Akatz Labs published; the
   code is this pack's own, on ComfyUI's own nodes (no node pack). The first frame is drawn by FLUX3-K (Black Forest
-  Labs) where Openjutsu used a paid picture service.
+  Labs) where Openjutsu used a paid picture service. Several people in one job (each person numbered in the first
+  frame, the swaps made one after another, each on the result of the one before, each person drawn in a crop and
+  pasted back) is the idea of **Noncoder**'s tutorial and **TheBeast-Spec**'s MiniMax H3 Multi Swap workflow for
+  ComfyUI; the code here is this pack's own, on ComfyUI's own nodes, with none of that workflow's node packs.
 
 ## The Motion Previs tab: Sam Wasserman's Motion Previs Studio
 
@@ -213,6 +229,13 @@ Spark, TensorFold/MLX on the Mac) follow Fish Audio's and the SGLang-Omni team's
 stall: silence or a flat hum after the first sentence or two) is drawn again with the next seed; the check follows the
 opt-in silence guard of TensorFold's Drama serve (`--silence-mid-s`, `--silence-redraws`) by **Ash Hart** and the
 TensorFold contributors.
+
+## The smaller voice model: Resemble AI
+
+**Resemble AI** made **Chatterbox Turbo**, a local English text-to-speech and voice-cloning model. Its code and
+weights are MIT licensed. The Studio's optional small-card route loads it for one queued take at a time, then gives
+the GPU back. The Studio downloads the model from `ResembleAI/chatterbox-turbo` and installs `chatterbox-tts` in a
+separate environment; it does not bundle either one.
 
 ## The music model: MiniMax (MiniMax-Music3)
 

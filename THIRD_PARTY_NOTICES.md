@@ -1,4 +1,14 @@
-# Third-party notices: the Motion Previs tab
+# Third-party notices
+
+## Chatterbox Turbo (optional Voice engine)
+
+Chatterbox Turbo is made by Resemble AI. The optional installer downloads `chatterbox-tts` and the
+`ResembleAI/chatterbox-turbo` weights separately; this repository does not include them. The code and model weights
+are offered under the MIT license. The Studio runs one local take at a time through its queue and keeps the model
+out of memory between takes. Source: <https://github.com/resemble-ai/chatterbox> and
+<https://huggingface.co/ResembleAI/chatterbox-turbo>.
+
+## Motion Previs tab
 
 The Motion Previs tab (`app/motion.py`, `app/motion_worker.py`, `app/static/motion.js`, `app/motion_templates/`,
 `scripts/setup-motion.sh`) builds on the work below. None of it is bundled in this repository except where said:
@@ -113,6 +123,15 @@ those nodes through ComfyUI's HTTP API as a separate program. The three LoRAs co
 - The LoRA: `matlod/minimax-h3-turnaround` on Hugging Face, a Model Derivative of MiniMax H3 under the MiniMax H3
   Community License Agreement.
 
+## H3 Character Sheet Designer, by hideout / ukr8b3g-cmyk
+
+- Node source: <https://github.com/ukr8b3g-cmyk/H3-Character-Sheet-Designer>, commit
+  `5865618a3dd6964a53baa91dbb9b8bb447520f20`. MIT License. Installed separately and used unmodified through
+  the Studio's ComfyUI; its code and example artwork are not copied into this repository.
+- The H3 Image character sheet action sends the node's generated prompt, canvas size, and optional layout guide to
+  ComfyUI's MiniMax H3 Image Conditioning with the user's character picture as a native reference. Model weights
+  remain subject to the MiniMax H3 Community License Agreement.
+
 ## H3 Video Upsampler, by dntpi (Sandpies)
 
 - ComfyUI node: <https://github.com/dntpi/ComfyUI-H3-Video-Upsampler>, commit
@@ -139,6 +158,30 @@ those nodes through ComfyUI's HTTP API as a separate program. The three LoRAs co
 - The LoRA: `akatz-ai/MiniMax-H3-Person-Remover-LoRA` on Hugging Face, under the MiniMax H3 Community License
   Agreement.
 
+## Fix faces: H3 FaceRefine, PixelAI H3 Face Fix, MaskVidExperiments and VOSR 2.0
+
+- **ComfyUI-H3-FaceRefine** by Carasibana: <https://github.com/Carasibana/ComfyUI-H3-FaceRefine>, commit
+  `d8521d14fe0d721d80cd9417fff5a559cbc21aba`. MIT License. Used unmodified (its face track and crop node and its
+  stitch node), cloned into ComfyUI's `custom_nodes` by `spark/setup-workflows.sh`.
+- **ComfyUI-H3-FaceFix-PixelAILabs** by PixelAI Labs: <https://github.com/Pixelailabs/ComfyUI-H3-FaceFix-PixelAILabs>,
+  commit `58301602a2f6ba54904c25c420367bfa9ffcf8b9`. MIT License. Its H3 Face Size Fade node scales each frame's
+  face paste by the source face size; the Studio loads the unmodified node from ComfyUI's `custom_nodes`.
+- **MaskVidExperiments** by drozbay: <https://github.com/drozbay/MaskVidExperiments>, commit
+  `c32ed8c17e6fe892a174ebf25fe98b1317de97fb`. GNU General Public License v3.0. Used unmodified (MVEx Mask Cleanup
+  and MVEx Mask To Latent Space), talked to over ComfyUI's API; none of its code is in this pack.
+- **ComfyUI-VOSR2** by ylchen333: <https://github.com/ylchen333/ComfyUI-VOSR2>, commit
+  `6a21810b3f4f1a0ffc477c55330db0ac03c671f0`. Apache License 2.0. Used unmodified.
+- **VOSR 2.0** weights by CSWRY: `CSWRY/VOSR` on Hugging Face at revision `f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3`
+  (`VOSR2/`, `Qwen-Image-vae-2d/`, and DINOv2-L from `torch_cache/`, converted to safetensors on this machine),
+  Apache License 2.0; the Qwen-Image 2D VAE is CSWRY's conversion of the Wan2.1 / Qwen-Image VAE, and DINOv2 is
+  Meta's (Apache-2.0). Checked by SHA-256 when downloaded, not redistributed.
+- **face_yolov8n.pt** by Bingsu: `Bingsu/adetailer` on Hugging Face at revision
+  `53cc19de382014514d9d4038601d261a7faa9b7b`, SHA-256
+  `70b640f8f60b1cf0dcc72f30caf3da9495eb2fb6509da48c53374ad6806e6a9c` (model card: Apache-2.0).
+- **Ultralytics** 8.4.215 (AGPL-3.0) and **OpenCV** (`opencv-python-headless` 4.13.0.92, Apache-2.0), with
+  `ultralytics-thop` 2.2.4 (AGPL-3.0): installed from PyPI into `$PREFIX/face-site`, a folder only the Studio's
+  ComfyUI process reads, not into the Studio's venv; not shipped in this pack.
+
 ## SAM 3.1 (Meta)
 
 - **Segment Anything Model 3.1** by Meta, in the single-file build `checkpoints/sam3.1_multiplex_fp16.safetensors`
@@ -159,6 +202,17 @@ no node pack is installed for it and no code of anyone below is copied into this
   one shot, the clip's own sound kept), its limits, the prompt and the settings of its `workflows/swap.api.json` were
   read and followed. Its optional first frame went to a paid picture service; here the studio's own FLUX3-K edit draws
   it, on this machine.
+
+## MiniMax H3 Multi Swap, by TheBeast-Spec, after Noncoder's tutorial
+
+- <https://github.com/TheBeast-Spec/minimax-h3-multi-swap-comfyui>, commit `69706a7` (2026-11-08): a ComfyUI workflow
+  and its README, published without a licence. Nothing of it is copied into this repository and none of its node
+  packs is installed. What was read and followed is the idea: SAM 3 numbers the people, up to four are swapped in
+  one run, one after another, each on the result of the one before; each is drawn in a crop of the frame and only
+  that person is pasted back, so the rest of every frame stays the video's own pixels. The numbered picture, the
+  crop (one box for the whole part, never more pixels than the canvas), the paste through the tracked mask, its
+  margin and the settings are the studio's own, on ComfyUI's own SAM 3 nodes; the workflow's pose control, its second picture, its BiRefNet cut-out,
+  its newer LoRA files and its timed cut or wipe are not used.
 
 ## H3 Character Swap, by Akatz Labs
 

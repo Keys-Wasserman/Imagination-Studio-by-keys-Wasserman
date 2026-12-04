@@ -374,7 +374,10 @@ def drama3_needs() -> list[dict]:
 
 
 def music3_needs() -> list[dict]:
-    weights = tuple(literals(APP / "music.py").get("WEIGHTS") or ())
+    found = literals(APP / "music.py")
+    encoders = tuple(found.get("TEXT_ENCODERS") or ())
+    # The DiT and the DAV must be there; any one of the text encoders will do (ComfyUI loads the int8 one as it is)
+    weights = tuple(part for part in (found.get("WEIGHTS") or ()) if part not in encoders)
     default = spark_models() / "MiniMax-Music3-Comfy" if SPARK else home() / "music3-models" / "MiniMax-Music3-Comfy"
     alt = [{"anchor": "flowmatching_vae.pth", "check": music3_original, "convert": None,
             "note": ("MiniMaxAI's original checkpoint (its own layout: dav.pth, flowmatching_vae.pth, language_model/, "
@@ -382,6 +385,8 @@ def music3_needs() -> list[dict]:
                      "studio has no converter for it: Comfy-Org/MiniMax-Music-3 (22 GB) is still needed")}]
     out = [need("music3-weights", "MiniMax-Music3 weights (Comfy-Org's three files)", "Music (MiniMax-Music3)",
                 env_path("MUSIC3_MODEL", default), "folder", env="MUSIC3_MODEL", members=weights, alt=alt,
+                check=(lambda p: "" if any((Path(p) / e).is_file() for e in encoders) else
+                       "no text encoder (" + " or ".join(Path(e).name for e in encoders) + ")") if encoders else None,
                 download="oneshot-setup" + ("-spark" if SPARK else "") + ".sh --music (22 GB)")]
     if SPARK:
         out.append(need("music3-binary", "music3-generate (TensorFold CUDA engine)", "Music (MiniMax-Music3)",
@@ -407,6 +412,7 @@ SPARK_IDS = {("FASTH3", "bf16"): ("fasth3", "FastH3 8-step transformer (bf16)", 
              ("H3_VAE", None): ("h3-video-vae", "MiniMax H3 video decoder", "Video (FastH3)", False),
              ("H3_AUDIO_VAE", None): ("h3-audio-vae", "MiniMax H3 audio decoder", "Video (FastH3)", False),
              ("QWEN", None): ("qwen-image-2.1", "Qwen-Image-2.1-Turbo (8 steps)", "Picture (Qwen-Image-2.1)", False),
+             ("QWEN_INT8", None): ("qwen-image-2.1-int8", "Qwen-Image-2.1-Turbo (8 steps, int8: a small card's)", "Picture (Qwen-Image-2.1)", True),
              ("QWEN_BASE", None): ("qwen-full", "Qwen-Image-2.1 base model (40 steps)", "Picture (Qwen-Image-2.1)", True),
              ("QWEN_TEXT", None): ("qwen-text-encoder", "Qwen-Image text encoder (8-bit)", "Picture (Qwen-Image-2.1)", False),
              ("QWEN_VAE", None): ("qwen-vae", "Qwen-Image decoder", "Picture (Qwen-Image-2.1)", False),

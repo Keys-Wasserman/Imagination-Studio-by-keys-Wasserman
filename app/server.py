@@ -38,6 +38,7 @@ from fastapi.staticfiles import StaticFiles
 HERE = Path(__file__).resolve().parent
 PACK = HERE.parent
 import windows_media
+import rea_video
 os.environ["PATH"] = windows_media.search_path(os.environ.get("PATH", ""))
 import windows_cuda  # noqa: E402  (the native Windows CUDA tier: the Spark's path on Windows, where it is fully installed)
 WINCUDA = windows_cuda.active()  # False off Windows without a look; on Windows it points PREFIX, SPARK_MODELS, ... first
@@ -65,6 +66,7 @@ import organize  # noqa: E402  (older takes moved into those folders when asked,
 import title_suggest  # noqa: E402  (an optional title for a take's folder from a local model, beside this file)
 import chain  # noqa: E402  (a long video's last frame and join, beside this file)
 import lengths  # noqa: E402  (which frame counts the model takes, beside this file)
+import script_lines  # noqa: E402  (the spoken lines of an uploaded prompt or script, beside this file)
 sys.path.insert(0, str(PACK / "spark"))
 import memory_guard  # noqa: E402  (a DGX Spark's memory: what a clip needs and whether this machine has it, in spark/)
 import settings  # noqa: E402  (Settings: looks, layout, presets, settings.json, beside this file)
@@ -131,6 +133,12 @@ REF2VA_5S = {"small": 223}
 REF2VA_TURBO_5S = {"small": 88}
 # the same on a DGX Spark (oneshot-setup-spark.sh --ref2va), through ComfyUI's own blocks
 SPARK_REF2VA = Path(os.environ.get("SPARK_MODELS", Path.home() / "spark-studio-models")) / "MiniMax-H3-Comfy"
+# Extra H3 checkpoints kept by the standalone ComfyUI-Easy-Install checkout. ComfyUI's folder
+# registry is extended by spark/setup-workflows.sh so its loader can resolve the same filename.
+SPARK_EXTRA_VIDEO_MODELS = Path(os.environ.get(
+    "STUDIO_EXTRA_VIDEO_MODELS",
+    Path.home() / "Documents/Workspace/ComfyUI-Easy-Install/ComfyUI/models/diffusion_models",
+))
 SPARK_REF2VA_5S = {"small": 321}
 SPARK_REF2VA_TURBO_5S = {"small": 107}
 REF2VA_ADAPTER = "lightx2v_ref2v_4step_v0.1_ourlayout.safetensors"
@@ -1014,7 +1022,7 @@ def compose_references(fields: dict, count: int) -> str:
     scene = (fields.get("scene") or "").strip()
     summary = (fields.get("summary") or "").strip()
     shot = joined(scene, fields.get("camera", ""), fields.get("action", ""), *follow)
-    spoken, away = [], 0
+    spoken, away, named = [], 0, {}
     for index, line in enumerate(fields.get("dialogue") or [], start=1):
         text = (line.get("text") or "").strip()
         if not text:
@@ -1027,7 +1035,21 @@ def compose_references(fields: dict, count: int) -> str:
             who = (line.get("speaker") or "").strip()
             spoken.append(f"An off-screen voice{', ' + who + ',' if who else ''} (S{index}), heard from outside the frame in {voice}, {verb}: <d>[{language}] {text}</d>")
         else:
-            spoken.append(f"<Subject {int(line.get('subject') or 1)}> (S{index}), in {voice}, {verb}: <d>[{language}] {text}</d>")
+            number = int(line.get("subject") or 1)
+            who = " ".join(str(line.get("speaker") or "").split())
+            if who:
+                named.setdefault(number, who)
+            spoken.append(f"<Subject {number}>{', ' + who + ',' if who else ''} (S{index}), in {voice}, {verb}: <d>[{language}] {text}</d>")
+    # A speaker given a subject number that no picture or video defines (a reference video with several people in
+    # it, and no pictures): each gets a definition of their own, so two speakers are two people. Without it every
+    # line was <Subject 1>, and the model gave all the words to whichever face it saw first.
+    defined = {int(n) for n in re.findall(r"<Subject (\d+)> is", "\n".join(subjects))}
+    seen = {int(line.get("subject") or 1) for line in fields.get("dialogue") or []
+            if (line.get("text") or "").strip() and not line.get("offscreen")}
+    source = " in <Video 1>" if any("<Video 1> is" in one for one in subjects) else ""
+    for number in sorted(seen - defined):
+        subjects.append(f"<Subject {number}> is {named.get(number) or 'another person'}{source}"
+                        + ("" if source or number == 1 else ", a different person from <Subject 1>") + ".")
     if spoken:
         if voices:
             shot += " The speaker's voice timbre references the delivery from " + " and ".join(voices) + "."
@@ -1162,8 +1184,9 @@ IMAGE_MODELS = {"qwen": ("Qwen 2.1 Turbo", "8 steps, the quickest draft; Qwen Re
                 "h3-image": ("MiniMax-H3-Image", "6 steps, the quickest here: up to 2048 x 2048 and vertical, exact lettering, and it edits pictures; MiniMax-H3-Image Community License (territory limits)")}
 IMAGE_MODELS["sd-turbo"] = ("SD-Turbo", "Windows storyboard draft, 512x512, one step; Stability AI Community License")
 # BFL's file names, the present one first (renamed 2026-10-17, the same files; spark_generate.FLUX3_OLD)
-FLUX3_FILES = {"flux3k-fast": ("flux3-image-klein-bf16.safetensors", "flux3_image_klein_sd_bf16.safetensors"),
-               "flux3k-full": ("flux3-image-klein-base-bf16.safetensors", "flux3_image_klein_base_bf16.safetensors")}
+FLUX3_FILES = {"flux3k-fast": ("flux3-image-klein-bf16.safetensors", "flux3_image_klein_sd_bf16.safetensors",
+                               "flux3_image_klein_int8_convrot.safetensors"),  # the 8-bit one: a small card's (spark_generate.FLUX3_INT8)
+               "flux3k-full":("flux3-image-klein-base-bf16.safetensors", "flux3_image_klein_base_bf16.safetensors")}
 
 
 def image_models() -> list[str]:
@@ -1194,10 +1217,15 @@ def image_models() -> list[str]:
     return found
 
 
+H3IMAGE_SIDE, H3IMAGE_PIXELS = 6272, 6272 * 2688  # MiniMax H3 Image's largest side and area: its template's 16 MP sizes (21:9 the largest)
+
+
 def h3image_ready() -> bool:
     """MiniMax-H3-Image: its checkpoint and decoder, MiniMax H3's 8-bit text encoder, and a ComfyUI that knows the model
     (v0.45.1 and later). On a DGX Spark the text encoder is its own copy or the one FastH3 has (the same file); on a Mac
-    the three files are in the ComfyUI of scripts/setup-comfy.sh (oneshot-setup.sh --h3-image), in its own environment."""
+    the three files are in the ComfyUI of scripts/setup-comfy.sh (oneshot-setup.sh --h3-image), in its own environment.
+    A small card's install keeps the w4a8 checkpoint and an NVFP4 build of the encoder in place of the int8 ones
+    (spark_generate.h3image_unet, default_text_encoder): either build counts."""
 
     if WINCUDA or WINDOWS or WIN32:
         return False
@@ -1215,9 +1243,11 @@ def h3image_ready() -> bool:
         knows = "MiniMaxH3ImageConditioning" in nodes.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    return (knows and (own / "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors").is_file()
+    checkpoints = ("minimax_h3_image_pruned_int8_convrot.safetensors",) + (("minimax_h3_image_pruned_w4a8.safetensors",) if SPARK else ())
+    encoders = (encoder,) + (("text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",) if SPARK else ())
+    return (knows and any((own / "diffusion_models" / name).is_file() for name in checkpoints)
             and (own / "vae/minimax_h3_image_vae_fp16.safetensors").is_file()
-            and ((own / encoder).is_file() or (models / "FastH3-Comfy" / encoder).is_file()))
+            and any((own / one).is_file() or (models / "FastH3-Comfy" / one).is_file() for one in encoders))
 
 
 def moss_ready() -> bool:
@@ -1231,8 +1261,11 @@ def moss_ready() -> bool:
         models = Path(os.environ.get("MAC_COMFY_MODELS") or prefix / "comfy-models")
         if not (prefix / "comfy-venv/bin/python").exists():
             return False
-    return ((models / "diffusion_models/moss_image_sft_bf16.safetensors").is_file()
-            and (models / "text_encoders/qwen3.5_9b_bf16.safetensors").is_file()
+    # the bf16 files, or their 8-bit counterparts on a small card (spark_generate.MOSS_INT8, MOSS_TEXT_INT8)
+    return (any((models / "diffusion_models" / name).is_file()
+                for name in ("moss_image_sft_bf16.safetensors", "moss_image_sft_int8_convrot.safetensors"))
+            and any((models / "text_encoders" / name).is_file()
+                    for name in ("qwen3.5_9b_bf16.safetensors", "qwen3.5_9b_int8_convrot.safetensors"))
             and (models / "vae/flux2-vae_small.safetensors").is_file()
             and (prefix / "ComfyUI/comfy_extras/nodes_moss_image.py").is_file())
 
@@ -1244,9 +1277,11 @@ def qwen_ready() -> bool:
     if not SPARK:
         return True
     models = Path(os.environ.get("SPARK_MODELS", Path.home() / "spark-studio-models")) / "Qwen-Image-2.1-Comfy"
-    return all((models / name).is_file() for name in ("diffusion_models/qwen_image_2.1_turbo_bf16.safetensors",
-                                                     "text_encoders/qwen3vl_8b_int8_convrot.safetensors",
-                                                     "vae/qwen_image_2.1_vae_bf16.safetensors"))
+    # the transformer: the bf16 file, or the 8-bit one a small-card install fetches (spark_generate.py qwen_file)
+    transformer = any((models / "diffusion_models" / name).is_file()
+                      for name in ("qwen_image_2.1_turbo_bf16.safetensors", "qwen_image_2.1_turbo_int8_convrot.safetensors"))
+    return transformer and all((models / name).is_file() for name in ("text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+                                                                     "vae/qwen_image_2.1_vae_bf16.safetensors"))
 
 
 def qwen_base_ready() -> bool:
@@ -1284,6 +1319,61 @@ def text_encoders() -> dict[str, str]:
     folder = Path(os.environ.get("H3_MODEL_DIR", Path.home() / "h3-models/MiniMax-H3")).parent / "text_encoders"
     return {f.name: str(f) for f in sorted(folder.glob("*.safetensors"))}
 
+
+
+REGULAR_TRANSFORMERS = {"fastvideo_fasth3_8step_v2_pruned_bf16.safetensors", "fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors",
+                        "minimax_h3_ref2va_pruned_bf16.safetensors", "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+                        "minimax_h3_fl2va_pruned_bf16.safetensors"}
+
+
+def transformers() -> dict[str, str]:
+    """Other builds of the video model found on this machine: file name -> "frames" (beside FastH3: a clip from text
+    or a frame) or "references" (beside MiniMax H3 Ref2VA: a clip from references, Character Swap). A file put in
+    either diffusion_models folder is offered by name. External ComfyUI files are offered only when their names say
+    Ref2VA; the strict memory guard still checks the job before and during a render."""
+
+    if not SPARK or windows_cuda.native_os():
+        return {}
+    found = {}
+    reference_folders = [SPARK_REF2VA / "diffusion_models"]
+    default_ref2va = Path(os.environ.get("SPARK_MODELS", Path.home() / "spark-studio-models")) / "MiniMax-H3-Comfy"
+    if SPARK_REF2VA == default_ref2va:
+        reference_folders.append(SPARK_EXTRA_VIDEO_MODELS)
+    folders = [(SPARK_REF2VA.parent / "FastH3-Comfy/diffusion_models", "frames")]
+    folders.extend((folder, "references") for folder in reference_folders)
+    for folder, family in folders:
+        for one in sorted(folder.glob("*.safetensors")):
+            if folder == SPARK_EXTRA_VIDEO_MODELS and "ref2va" not in one.name.lower():
+                continue
+            if one.name not in REGULAR_TRANSFORMERS and one.is_file():
+                found.setdefault(one.name, family)
+    return found
+
+
+def own_transformer(params: dict) -> str | None:
+    """The video model file a job chose (``transformer``), checked: its name, or None for the regular file."""
+
+    asked = params.get("transformer")
+    if asked in (None, "", "regular"):
+        return None
+    name = Path(str(asked)).name
+    if name != asked:
+        raise HTTPException(400, "choose a video model by its file name")
+    family = transformers().get(name)
+    wants = "references" if params.get("references") or params.get("reference_videos") or params.get("reference_audios") or params.get("refmods") else "frames"
+    if family is None:
+        raise HTTPException(400, f"no video model file named {name} in this machine's diffusion_models folders")
+    if family != wants:
+        raise HTTPException(400, f"{name} is a model for a clip from " + ("references" if family == "references" else "text or a frame")
+                                 + ": this clip is from " + ("references" if wants == "references" else "text or a frame"))
+    low = name.lower()
+    if params.get("loras") and not ("bf16" in low or ("int8" in low and not any(t in low for t in ("w4a", "w6a", "nvfp4", "fp4")))):
+        # spark_generate.lora_weights: a LoRA goes on a bf16 or an 8-bit (int8) build, not a 4- or 6-bit one
+        raise HTTPException(400, f"a LoRA goes on a bf16 or an 8-bit (int8) video model, and {name} is a 4- or 6-bit one: "
+                                 "render without the LoRA, or on the regular or an int8 model")
+    if params.get("base") == "h3":
+        raise HTTPException(400, "MiniMax H3's own transformer is a video model of its own: choose one or the other")
+    return name
 
 
 def own_text_encoder(asked: str) -> str | None:
@@ -1337,6 +1427,9 @@ def custom(params: dict) -> tuple[dict, bool]:
             raise HTTPException(400, f"no text encoder file at {asked} on this machine (a .safetensors file"
                                      + (" in ComfyUI's text_encoders folder)" if SPARK else ")"))
         env["TEXT_ENCODER"] = found
+    chosen = own_transformer(params)
+    if chosen:
+        env["SPARK_TRANSFORMER"] = chosen
     return env, bool(env)
 
 
@@ -1375,7 +1468,8 @@ def references(params: dict) -> dict:
     if len(found["videos"]) == 1 and freed(params.get("pace"), params.get("motion") if isinstance(params.get("motion"), dict) else None, len(found["pictures"])):
         found["videos"] = []  # Impacts over a slow reference: the prompt carries the fight (see freed)
     pictures, videos, audios = found["pictures"], found["videos"], found["audios"]
-    if not (pictures or videos or audios):
+    mods = refmods_of(params)
+    if not (pictures or videos or audios or mods):
         return {}
     for kind, limit, files in (("reference pictures", REFERENCE_LIMIT, pictures), ("reference videos", REFERENCE_VIDEO_LIMIT, videos),
                                ("reference audio clips", REFERENCE_AUDIO_LIMIT, audios)):
@@ -1383,7 +1477,7 @@ def references(params: dict) -> dict:
             raise HTTPException(400, f"at most {limit} {kind}")
     if len(pictures) + len(videos) + len(audios) > REFERENCE_TOTAL:
         raise HTTPException(400, f"at most {REFERENCE_TOTAL} references in all")
-    if audios and not (pictures or videos):
+    if audios and not (pictures or videos or mods):
         raise HTTPException(400, "reference audio needs a reference picture or video beside it: the model does not take sound alone")
     if params.get("image") or params.get("first_frame_from"):
         raise HTTPException(400, "references do not combine with a first frame")
@@ -1420,7 +1514,33 @@ def references(params: dict) -> dict:
             total += seconds
         if total > REFERENCE_KIND_SECONDS + 0.05:
             raise HTTPException(400, f"the reference {kind}s are at most {REFERENCE_KIND_SECONDS:g} seconds in all, got {total:.1f} s")
-    return {**found, "video_sound": video_sound}
+    return {**found, "video_sound": video_sound, "refmods": mods}
+
+
+def refmods_of(params: dict) -> list[tuple[str, float]]:
+    """A clip's RefMods (refmod.py): [{"name", "strength"}] in the job, each a file saved in a refmods folder."""
+
+    given = params.get("refmods") or []
+    if not isinstance(given, list) or not all(isinstance(one, dict) for one in given):
+        raise HTTPException(400, "refmods is a list of {name, strength}")
+    if len(given) > refmod.MOST_IN_CLIP:
+        raise HTTPException(400, f"at most {refmod.MOST_IN_CLIP} RefMods in one clip")
+    saved = {one["name"] for one in refmod_saved()}
+    out = []
+    for one in given:
+        name = " ".join(str(one.get("name") or "").split())
+        try:
+            strength = float(one.get("strength", 1.0))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "a RefMod's strength is a number")
+        if not 0.0 < strength <= 1.0:
+            raise HTTPException(400, "a RefMod's strength is above 0 and at most 1")
+        if name not in saved:
+            raise HTTPException(400, f"no RefMod named {name or '(none)'} is saved here (Library: RefMod)")
+        out.append((name, round(strength, 2)))
+    if len({n for n, _ in out}) < len(out):
+        raise HTTPException(400, "a RefMod is named twice")
+    return out
 
 
 def estimate(preset: str, quality: str, seconds: float, text_only: bool = False, referenced: bool = False,
@@ -1791,6 +1911,8 @@ def build(kind: str, params: dict, job_id: str, room: bool = True) -> tuple[list
     """(command, environment, output paths) for one job. ``room`` False leaves this machine's memory out of it: the
     clip renders on another Spark, whose own guard is asked (sparks.py)."""
 
+    if kind == "rea_video":
+        return rea_video.build(params, HOME, job_id, inside)
     if kind == "sfx" and windows_audio3.selected(params) and (not SPARK or WINDOWS or WIN32):
         if why := windows_audio3.prerequisites():
             raise HTTPException(400, why)
@@ -1829,6 +1951,8 @@ def build(kind: str, params: dict, job_id: str, room: bool = True) -> tuple[list
         if room:
             mac_comfy_room(kind)
         return built
+    if kind in refmod.KINDS:  # Create a RefMod, a Library action on pictures and clips (refmod.py: spark/spark_refmod.py)
+        return refmod_build(kind, params, job_id)
     if kind in swap.KINDS:  # Character Swap, a Library action on a clip (swap.py: spark/spark_swap.py)
         return swap_build(kind, params, job_id)
     if kind in sound.KINDS:  # a sound effect or a clip's foley (sound.py)
@@ -1853,7 +1977,16 @@ def build(kind: str, params: dict, job_id: str, room: bool = True) -> tuple[list
         width, height = SCOUT_SIZES.get(params.get("preset", "2k"), (1024, 576))
         if params.get("width") and params.get("height"):  # an image for its own sake, at the size asked for
             width, height = int(params["width"]), int(params["height"])
-            if width % 16 or height % 16 or not (256 <= width <= 2048 and 256 <= height <= 2048):
+            if params.get("image_model") == "h3-image":
+                # MiniMax H3 Image works from about 4 MP to 20 MP and is best near 16 MP (ComfyUI's template's note):
+                # sides to 6272, at most the area of its 21:9 size (6272x2688), in multiples of 32 (its canvas)
+                if width % 32 or height % 32 or not (256 <= width <= H3IMAGE_SIDE and 256 <= height <= H3IMAGE_SIDE) \
+                        or width * height > H3IMAGE_PIXELS:
+                    raise HTTPException(400, f"MiniMax-H3-Image makes pictures in steps of 32 pixels a side, from 256 to {H3IMAGE_SIDE} "
+                                             f"and at most 16.9 MP (6272x2688): {width}x{height} is not one")
+                if not SPARK and (width > 2048 or height > 2048):  # a Mac's peak (MAC_COMFY_PEAK_GB) is measured to 2048
+                    raise HTTPException(400, "on a Mac MiniMax-H3-Image is measured up to 2048 pixels a side: the larger sizes are a DGX Spark's or a card's")
+            elif width % 16 or height % 16 or not (256 <= width <= 2048 and 256 <= height <= 2048):
                 raise HTTPException(400, "image sides are multiples of 16 between 256 and 2048")
         if params.get("image_model") == "h3-image" and (width % 32 or height % 32):
             raise HTTPException(400, f"MiniMax-H3-Image makes pictures in steps of 32 pixels a side: {width}x{height} is not one")
@@ -1882,6 +2015,10 @@ def build(kind: str, params: dict, job_id: str, room: bool = True) -> tuple[list
     chosen, _ = custom(params)
     if (preset not in PRESETS and preset != "custom") or quality not in QUALITIES:
         raise HTTPException(400, "unknown preset or quality")
+    if "decode_unload" in params and not isinstance(params["decode_unload"], bool):
+        raise HTTPException(400, "decode_unload is true or false")
+    if params.get("decode_unload") and (kind != "video" or not SPARK or WINDOWS or WIN32 or WINCUDA):
+        raise HTTPException(400, "release before decode is for single video clips on Linux CUDA")
     sized = {**(PRESETS[preset][2] if preset in PRESETS else {}), **chosen}
     # any length the model takes: "frames" (17n + 5), or "seconds" brought to the nearest such count
     frames = clip_frames(params, sized)
@@ -1889,6 +2026,8 @@ def build(kind: str, params: dict, job_id: str, room: bool = True) -> tuple[list
     target = inside(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     env = {"SEED": seed, "FRAMES": frames, **(PRESETS[preset][2] if preset in PRESETS else {}), **QUALITIES[quality][1]}
+    if params.get("decode_unload"):
+        env["STUDIO_DECODE_UNLOAD"] = "1"
     fast_h3 = SPARK or env.get("ENGINE") == "fasth3"
     prompt = params["prompt"]
     image = params.get("image")
@@ -1927,6 +2066,8 @@ def build(kind: str, params: dict, job_id: str, room: bool = True) -> tuple[list
                     env[name] = "\n".join(pictures[kind]) + "\n"
             if pictures["video_sound"]:
                 env["REF_VIDEO_SOUND"] = "1"
+            if pictures.get("refmods"):  # one per line: a name may hold spaces (spark_generate.py --refmod)
+                env["REFMODS"] = "".join(f"{name}:{strength:g}\n" for name, strength in pictures["refmods"])
             if params.get("ref_turbo"):
                 env["REF_TURBO"] = "1"
         env.update(passes(chosen, SPARK or (fast_h3 and not pictures)))  # Ref2VA runs on MiniMax H3
@@ -2307,22 +2448,26 @@ def shot_checked(job: dict, clip: Path, env: dict) -> bool:
 
 
 def long_take(job: dict) -> bool:
-    """A video longer than one clip: render it piece by piece, each opening on the last frame of the one before, and join."""
+    """A video longer than one clip: render pieces in order, continue from the last frame when unreferenced, then join."""
 
     params = job["params"]
     total = int(params["total_seconds"])
     pieces = plan(total, int(params.get("segment_seconds", LONGEST)))
+    has_references = bool(references(params))
     beats = [line.strip() for line in params.get("beats") or [] if line.strip()]
     final = clip_target(job["id"], params)  # the long video and its parts share the take's own folder
     folder = final.parent
     folder.mkdir(parents=True, exist_ok=True)
     image, clips = params.get("image"), []
     for index, seconds in enumerate(pieces):
-        prompt = params["prompt"]
+        # the spoken lines split between the parts (the Create page): each part has its own prompt
+        prompt = params["prompts"][index] if params.get("prompts") else params["prompt"]
         if beats:  # one line per piece says what happens in it; the last line holds for the rest
             beat = f"In this part of the video: {beats[min(index, len(beats) - 1)].rstrip('.')}."
             prompt = prompt.replace("[Shot 1] ", f"[Shot 1] {beat} ", 1) if "[Shot 1] " in prompt else f"{beat} {prompt}"
-        if index:
+        # Ref2VA cannot take a generated first frame together with references. Keep the same references on
+        # every scene instead; unreferenced long videos continue from the previous scene's last frame.
+        if index and not has_references:
             still = folder / f"seg{index:03d}_first.jpg"
             last_frame(clips[-1], still)
             image = relative(still)
@@ -2366,12 +2511,13 @@ def local_ram_need(job: dict) -> int | None:
         chosen, _ = custom(params)
         sized = {**(PRESETS[params["preset"]][2] if params.get("preset") in PRESETS else {}), **chosen}
         frames = lengths.of({"frames": params.get("frames"), "seconds": min(float(params.get("seconds") or 5), LONGEST)})
-        found = references(params) if kind == "video" else None
+        found = references(params) if kind in ("video", "long") else None
         room = memory_of(params, sized, frames, bool(params.get("loras")), found)
         card = memory_guard.device()
         if (room.get("route") == "int8" and card and card["total_mb"] >= 96000
                 and memory_guard.room_budget_mb() is None and not found and not params.get("loras")
                 and not params.get("text_encoder") and os.environ.get("TEXT_ENCODER", "regular") in ("", "regular")
+                and not params.get("transformer")
                 and os.environ.get("SPARK_ENGINE", "tensorfold") == "tensorfold"
                 and sized.get("SPARK_BASE") != "h3" and os.environ.get("SPARK_BASE") != "h3"
                 and frames <= 243 and (room.get("rows") or 0) <= 75336
@@ -2407,7 +2553,7 @@ def perform(job: dict, worker: dict | None = None) -> None:
         with local_work:
             local_threads.add(current)
     try:
-        if worker is not None or job.get("remote") or job["kind"] in ("export", "soundtrack", "finish", "graphics", "hlg"):
+        if worker is not None or job.get("remote") or job["kind"] in ("export", "soundtrack", "finish", "graphics", "hlg", "rea_video"):
             return perform_job(job, worker)
         if not LOCAL_GPU_CHILD:
             hub.local.validate_head(local_gpus.inventory()["devices"])
@@ -2434,7 +2580,7 @@ def perform(job: dict, worker: dict | None = None) -> None:
                                                      or params.get("reference_audios") or params.get("loras")
                                                      or params.get("base") == "h3"):
             encoder = params.get("text_encoder") or "regular"
-            route = "video" + ("+" + encoder if encoder != "regular" else "")
+            route = "video" + ("+" + encoder if encoder != "regular" else "") + ("+" + str(params["transformer"]) if params.get("transformer") else "")
         need = local_ram_need(job)
         total, available = local_gpus.memory()
         if need is not None and available - need + local_gpus.model_ram_mb(route) < memory_guard.floor_mb(total):
@@ -2478,15 +2624,15 @@ def perform_job(job: dict, worker: dict | None = None) -> None:
                     job["log"] += "[studio] Native ComfyUI was unloaded before the bounded recipe.\n"
         # a Drama 3 server kept loaded after a voice take (voice.py) never stands beside a render here, nor MiniMax Music 3
         # kept loaded after a song (music.py): each is unloaded before any other job of this machine's queue
-        if job["kind"] not in ("voice", "export", "soundtrack", "finish", "graphics", "hlg") and worker is None and not job.get("remote"):
+        if job["kind"] not in ("voice", "export", "soundtrack", "finish", "graphics", "hlg", "rea_video") and worker is None and not job.get("remote"):
             if voice.release(f"a {job['kind']} job needs the GPU"):
                 job["log"] += "[tensorfold] Drama 3 was unloaded to give this job its memory\n"
-        if job["kind"] not in ("music", "export", "soundtrack", "finish", "graphics", "hlg") and worker is None and not job.get("remote"):
+        if job["kind"] not in ("music", "export", "soundtrack", "finish", "graphics", "hlg", "rea_video") and worker is None and not job.get("remote"):
             if music.release(f"a {job['kind']} job needs the GPU"):
                 job["log"] += "[tensorfold] MiniMax Music 3 was unloaded to give this job its memory\n"
         # NVIDIA Nemotron 3.5 Bolt (bolt.py), the Studio's brain engine: unloaded before this job when the job's measured
         # peak does not fit beside it (bolt_need), after the answers in flight; held until the queue is empty
-        if job["kind"] not in ("export", "soundtrack", "finish", "graphics", "hlg") and worker is None and not job.get("remote"):
+        if job["kind"] not in ("export", "soundtrack", "finish", "graphics", "hlg", "rea_video") and worker is None and not job.get("remote"):
             job["log"] += bolt.admit(job, lambda resident: bolt_need(job, resident))
         if job["kind"] in train.KINDS and worker is None:  # a LoRA run holds about 55 GB for hours: ComfyUI's models go first
             job["log"] += train_free(job)
@@ -2537,6 +2683,8 @@ def perform_job(job: dict, worker: dict | None = None) -> None:
             if job["kind"] in ("scout", "edit") + actions.KINDS:  # pictures under their readable names (take_names.named)
                 outputs = take_names.named(list(outputs))
             job["outputs"] = [relative(Path(p)) for p in outputs if Path(p).is_file()]
+            if job["kind"] == "rea_video" and len(job["outputs"]) != 2:
+                raise RuntimeError("rea-video did not write its VIDEO.md and report package")
             if not job["outputs"]:
                 raise RuntimeError("the script finished without writing its output")
             if job["kind"] == "scout":  # pictures a bounded Windows writer left under the job's id: their readable place
@@ -2638,6 +2786,31 @@ def public(job: dict) -> dict:
     return out
 
 
+@app.get("/api/rea-video")
+def rea_video_state() -> dict:
+    return rea_video.status()
+
+
+@app.get("/api/rea-video/reports/{job_id}")
+def rea_video_report(job_id: str) -> dict:
+    job = jobs.get(job_id)
+    if not job or job.get("kind") != "rea_video" or job.get("status") != "done":
+        raise HTTPException(404, "no completed video breakdown with that job id")
+    outputs = job.get("outputs") or []
+    if len(outputs) < 2:
+        raise HTTPException(404, "this breakdown has no report package")
+    archive = inside(outputs[1])
+    if archive.suffix.lower() != ".zip" or archive.parent != HOME.resolve() / "analysis":
+        raise HTTPException(400, "this breakdown has no Studio report package")
+    out = rea_video.report(archive)
+    # a clip this Studio rendered keeps its recipe in sparks/takes.jsonl: a remake starts from that, not from guesses
+    try:
+        out["take"] = hub.takes().get(relative(inside((job.get("params") or {}).get("video") or "")))
+    except (HTTPException, ValueError):
+        out["take"] = None
+    return out
+
+
 @app.get("/api/state")
 def state() -> dict:
     # start: the canvas a first frame is put on (scouts are made at it), which the page fits a picture to
@@ -2654,6 +2827,8 @@ def state() -> dict:
             "ref_media": ref2va_ready(), "reference_video_limit": REFERENCE_VIDEO_LIMIT,
             "reference_audio_limit": REFERENCE_AUDIO_LIMIT, "reference_total": REFERENCE_TOTAL,
             "text_encoders": sorted(text_encoders()),
+            # other builds of the video model on this machine: [{"file", "for": "frames" | "references"}] (a small card)
+            "transformers": [{"file": name, "for": family} for name, family in transformers().items()],
             # the picture models installed here, in the order the page offers them (IMAGE_MODELS)
             "image_models": [{"id": k, "label": IMAGE_MODELS[k][0], "note": IMAGE_MODELS[k][1]} for k in image_models()], "sharp": SHARP if "sharp" in PRESETS and "fh8" in QUALITIES else None, "custom": {"sides": CUSTOM_SIDES, "pixels": CUSTOM_PIXELS, "steps": CUSTOM_STEPS},
             "platform": machine()[0], "platform_label": machine()[1],
@@ -2690,6 +2865,7 @@ def state() -> dict:
             for key in ("ref2va", "ref2va_turbo", "ref_media", "last_frame", "shot_check"):
                 out[key] = False
             out["text_encoders"] = []
+            out["transformers"] = []
         for key in ("voice", "music"):
             out[key] = windows_runtime.gate_native_state(key, out[key], selected_mode)
         out["capabilities"] = ({kind: {"available": False, "why": why + " needs a supported, verified Windows recipe."}
@@ -2780,6 +2956,14 @@ def compose_prompt(body: dict) -> dict:
             **negation.check_fields(body.get("fields", {}))}
 
 
+@app.post("/api/dialogue/extract")
+def extract_dialogue(body: dict) -> dict:
+    """The spoken lines of an uploaded or pasted prompt or script, as the Words / Sound step's Voice / Line rows
+    (script_lines.py). Text in, rows out: the words of each line are kept as written."""
+
+    return script_lines.extract(str(body.get("text") or ""))
+
+
 @app.post("/api/prompt/check")
 def check_prompt(body: dict) -> dict:
     """What a finished video prompt forbids by name (negation.py): for a prompt typed or edited by hand, before it is
@@ -2812,7 +2996,12 @@ def estimate_time(body: dict) -> dict:
             # and a bigger number here only costs this process memory to hold a list it cannot answer for
             room = memory_of(body, sized, lengths.of({"frames": body.get("frames"), "seconds": body.get("seconds") or 5}), bool(body.get("loras") or body.get("with_lora")),
                              {"pictures": [None] * count, "videos": []} if body.get("referenced") else None)
+            warned = room.get("warning") if room.get("fits") else None
             room = {key: room.get(key) for key in ("fits", "reason", "need_mb", "error_mb", "left_mb", "floor_mb", "available_mb", "nearest")}
+            if warned:
+                # the guard warns here instead of refusing (memory_guard.guard_mode: a small-card install, an N1X): the
+                # clip is tried, so the page is told that, not the refusal's "so it is refused" beside "fits": true
+                room.update(reason="", warning=warned)
         except (HTTPException, ValueError, KeyError):
             room = None  # the settings are refused for another reason when the job is queued
     if body.get("preset") == "custom" or body.get("steps") not in (None, "") or body.get("loras"):
@@ -2898,6 +3087,16 @@ def windows_export(body: dict) -> dict:
 
 
 def queue_job(body: dict) -> dict:
+    if body.get("kind") == "rea_video":
+        if WIN32:
+            raise HTTPException(501, "The Studio's rea-video job has not been checked on Windows.")
+        if body.get("placement") is not None:
+            raise HTTPException(400, "video breakdown runs on this Studio's machine")
+        if body.get("title") is not None and not isinstance(body["title"], str):
+            raise HTTPException(400, "title is text")
+        params = rea_video.parameters(body.get("params") or {}, inside)
+        rea_video.build(params, HOME, "check", inside)
+        return enqueue("rea_video", body.get("title") or "Break down " + Path(params["video"]).name, params)
     if body.get("kind") in sound.KINDS:
         if body.get("params") is not None and not isinstance(body["params"], dict):
             raise HTTPException(400, "params is an object of the job's settings")
@@ -2999,7 +3198,7 @@ def queue_job(body: dict) -> dict:
     if body.get("title") is not None and not isinstance(body.get("title"), str):
         raise HTTPException(400, "title is text")
     params = dict(body.get("params") or {})
-    if kind not in ("scout", "video", "studio", "export", "long", "edit") + actions.KINDS + swap.KINDS + sound.KINDS + finish.KINDS + graphics.KINDS:
+    if kind not in ("scout", "video", "studio", "export", "long", "edit") + actions.KINDS + swap.KINDS + refmod.KINDS + sound.KINDS + finish.KINDS + graphics.KINDS:
         raise HTTPException(400, "unknown job kind")
     if WINCUDA and windows_cuda.unsupported(kind):  # refused when queued, with the reason: never sent to WSL or bash
         raise HTTPException(501, windows_cuda.unsupported(kind))
@@ -3011,12 +3210,16 @@ def queue_job(body: dict) -> dict:
         if not LONGEST < total <= max(LONG):
             raise HTTPException(400, f"a long video is over {LONGEST} seconds and at most {max(LONG) // 60} minutes")
         pieces = plan(total, int(params.get("segment_seconds", LONGEST)))
+        if params.get("prompts") is not None:
+            said = params["prompts"]
+            if not isinstance(said, list) or len(said) != len(pieces) or not all(isinstance(one, str) and one.strip() for one in said):
+                raise HTTPException(400, f"a long video's prompts are one for each of its {len(pieces)} parts")
         build("video", {**params, "seconds": pieces[0], "output": None}, "check")
-    if kind not in ("export", "edit", "foley") + actions.KINDS + swap.KINDS + finish.KINDS + graphics.KINDS and not (params.get("prompt") or "").strip():
+    if kind not in ("export", "edit", "foley") + actions.KINDS + swap.KINDS + refmod.KINDS + finish.KINDS + graphics.KINDS and not (params.get("prompt") or "").strip():
         raise HTTPException(400, "a prompt is needed")
-    if kind != "video" and params.get("references"):
+    if kind not in ("video", "long") and params.get("references"):
         raise HTTPException(400, "reference pictures are for single clips")
-    if kind != "video" and (params.get("reference_videos") or params.get("reference_audios")):
+    if kind not in ("video", "long") and (params.get("reference_videos") or params.get("reference_audios")):
         raise HTTPException(400, "reference videos and audio are for single clips")
     if kind == "export":
         export_clips(params)
@@ -3033,7 +3236,7 @@ def queue_job(body: dict) -> dict:
         if not -30 <= level <= 0:
             raise HTTPException(400, "music_db is between -30 and 0")
         params["soundtrack"] = {"take": song["id"], "song": song["path"], "music_db": level}
-    found = references(params) if kind == "video" else {}
+    found = references(params) if kind in ("video", "long") else {}
     referenced, ref_media = bool(found), bool(found and (found["videos"] or found["audios"]))
     if kind in ("video", "studio", "long") and not referenced and not params.get("quality"):
         params["quality"] = API_QUALITY  # a job that names no quality gets the page's own default, as Home sends it
@@ -3062,10 +3265,12 @@ def queue_job(body: dict) -> dict:
               room=not (selected is not None or required_worker or (kind in ("video", "studio") and said["used"] > 1)))
     if kind in graphics.KINDS and not body.get("title"):
         body = {**body, "title": graphics_title(params)}
+    if kind in refmod.KINDS and not body.get("title"):
+        body = {**body, "title": refmod_title(params)}
     if kind in swap.KINDS and not body.get("title"):
         body = {**body, "title": swap_title(params)}
     job = {"id": job_id, "kind": kind, "status": "queued", "title": body.get("title") or (action_title(kind, params) if kind in actions.KINDS else sound_title(kind, params) if kind in sound.KINDS else kind), "params": params,
-           "source": action_source(kind, params) if kind in actions.KINDS else swap_source(params) if kind in swap.KINDS else sound_source(kind, params) if kind in sound.KINDS else None,
+           "source": action_source(kind, params) if kind in actions.KINDS else swap_source(params) if kind in swap.KINDS else refmod_source(params) if kind in refmod.KINDS else sound_source(kind, params) if kind in sound.KINDS else None,
            "outputs": [], "progress": None, "error": None, "log": "", "created": time.time(), "started": None,
            "finished": None, "estimate": swap_estimate(params) if kind in swap.KINDS else clip_estimate(kind, params, referenced, ref_media)}
     if placement is not None:
@@ -3210,6 +3415,13 @@ async def upload(file: UploadFile = File(...)) -> dict:
     target = HOME / "uploads" / f"{uuid.uuid4().hex[:10]}{suffix}"
     with open(target, "wb") as handle:
         shutil.copyfileobj(file.file, handle)
+    # Uploaded names become UUIDs, so remember a descriptive original name before it is lost.
+    name = re.sub(r"[^a-z0-9]+", "_", Path(file.filename or "").stem.lower()).strip("_")
+    if suffix in (".png", ".jpg", ".jpeg", ".webp") and any(word in name for word in ("character_sheet", "charsheet", "turn_sheet", "turnaround_sheet")):
+        with lock:
+            marked = library_marked_sheets()
+            marked.add(relative(target))
+            save_library_marked_sheets(marked)
     return {"path": relative(target)}
 
 
@@ -3278,6 +3490,23 @@ def fit_picture(body: dict) -> dict:
     return {"path": relative(target)}
 
 
+LIBRARY_SHEET_TAGS = HOME / "library-sheets.json"
+
+
+def library_marked_sheets() -> set[str]:
+    try:
+        paths = json.loads(LIBRARY_SHEET_TAGS.read_text())
+        return set(paths) if isinstance(paths, list) else set()
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def save_library_marked_sheets(paths: set[str]) -> None:
+    fresh = LIBRARY_SHEET_TAGS.with_name(f"{LIBRARY_SHEET_TAGS.name}.{uuid.uuid4().hex[:8]}.new")
+    fresh.write_text(json.dumps(sorted(paths), indent=1))
+    fresh.replace(LIBRARY_SHEET_TAGS)
+
+
 def organize_plan(busy: set[str]) -> dict:
     return organize.plan(HOME, hub.takes(), busy)
 
@@ -3332,6 +3561,7 @@ def library() -> list[dict]:
     """Every clip, still, voice line, song and sound effect under the studio folder, newest first."""
 
     found = []
+    marked_sheets = library_marked_sheets()
     for folder, kinds in (("renders", (".mp4",)), ("exports", (".mp4",)), ("scouts", (".png",)), ("sound", (".mp4",)),
                           ("uploads", (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov")), ("projects", (".mp4",)), ("slate", (".mp4",)),
                           ("agent", (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov")), ("qa", (".mp4",))):
@@ -3342,9 +3572,14 @@ def library() -> list[dict]:
                     stat = path.stat()
                 except OSError:  # a file taken out of the Library while it is being listed
                     continue
-                found.append({"path": relative(path), "kind": "video" if path.suffix.lower() in (".mp4", ".mov")
-                              else "image", "folder": folder, "modified": stat.st_mtime,
-                              "size": stat.st_size})
+                item = {"path": relative(path), "kind": "video" if path.suffix.lower() in (".mp4", ".mov")
+                        else "image", "folder": folder, "modified": stat.st_mtime, "size": stat.st_size}
+                # Keep sheets as images for every Create/Library action, but give the Library its own filter.
+                # Both generators save the assembled sheet under a job folder; individual turnaround views stay Stills.
+                if (folder == "scouts" and len(path.relative_to(HOME).parts) == 3 and path.name in ("turn_sheet.png", "h3_character_sheet.png")) \
+                        or (item["kind"] == "image" and item["path"] in marked_sheets):
+                    item["sheet"] = True
+                found.append(item)
     found += library_sounds()
     found = sorted(found, key=lambda item: -item["modified"])[:400]
     made = hub.takes()  # which Spark rendered a clip, and at which seed (sparks.py)
@@ -3355,6 +3590,26 @@ def library() -> list[dict]:
         if item["path"] in failed or item["folder"] == "qa":
             item["failed"] = True  # shown in the Library to look at; the Director never cuts it in unless it is circled
     return found
+
+
+@app.post("/api/library/sheet")
+def set_library_sheet(body: dict) -> dict:
+    """Let a user classify an uploaded image as a character sheet, without changing the image file."""
+    sheet = body.get("sheet")
+    if not isinstance(sheet, bool):
+        raise HTTPException(400, "sheet must be true or false")
+    target = inside(str(body.get("path") or ""))
+    path = relative(target)
+    if not target.is_file() or not path.startswith("uploads/") or target.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise HTTPException(400, "choose an uploaded image in the Library")
+    with lock:
+        marked = library_marked_sheets()
+        if sheet:
+            marked.add(path)
+        else:
+            marked.discard(path)
+        save_library_marked_sheets(marked)
+    return {"path": path, "sheet": sheet}
 
 
 FAILED_SEEN: dict = {}  # project.json -> (its mtime, the failed takes in it): a film is read again only when it changed
@@ -3705,6 +3960,8 @@ app.include_router(lora_router)
 import hf_gate  # noqa: E402  (gated weights: the person's Hugging Face sign-in and the licence they accept, beside this file)
 app.include_router(hf_gate.attach(lambda request: agents.local(request, True)))
 app.include_router(lineart.attach(HOME))
+# Import the sibling Builder before picture_edit adds the checkout root to sys.path.
+import prompt_builder  # noqa: E402  (Prompt Builder: an H3 prompt from your own cast and a few choices, beside this file)
 import picture_edit  # noqa: E402  (a picture re-drawn by the image model, with the hub's image LoRAs)
 edit_router, edit_build = picture_edit.attach(HOME, PACK, SPARK, lora_resolve, inside, relative,
                                               lambda: [{"id": k, "label": IMAGE_MODELS[k][0], "note": IMAGE_MODELS[k][1]} for k in image_models()])
@@ -3715,6 +3972,7 @@ import shot  # noqa: E402  (a clip's keyframes held and no cut inside it, beside
 import qa  # noqa: E402  (Sam Wasserman's QA gate, beside this file)
 import remote  # noqa: E402  (another machine's Studio app, read over its own API, beside this file)
 import slate  # noqa: E402  (Wasserman Slate AI Studio, beside this file)
+app.include_router(prompt_builder.attach(HOME, queue=queue_job, find=jobs.get))
 import voice  # noqa: E402  (Voice: Fish Audio Drama 3 text to speech, run locally, beside this file)
 import windows_audio3  # noqa: E402
 import bolt  # noqa: E402  (NVIDIA Nemotron 3.5 Bolt, the brains' Studio-managed engine, beside this file)
@@ -3995,8 +4253,13 @@ import actions  # noqa: E402  (Turnaround sheet, Upscale and Remove a person: Li
 action_router, action_build, action_title, action_source = actions.attach(
     HOME, PACK, SPARK, inside, relative, windows=lambda: bool(WINDOWS or WIN32) and windows_runtime.mode()["enabled"])
 import swap  # noqa: E402  (Character Swap: the person in a part of a clip replaced by a character, a Library action, beside this file)
-swap_router, swap_build, swap_title, swap_source, swap_estimate = swap.attach(HOME, PACK, SPARK, inside, relative, media_seconds, held_room)
+swap_router, swap_build, swap_title, swap_source, swap_estimate = swap.attach(HOME, PACK, SPARK, inside, relative, media_seconds, held_room,
+                                                                               lambda: [n for n, f in transformers().items() if f == "references"],
+                                                                               lambda: SPARK and not windows_cuda.native_os() and memory_guard.guard_mode() == "warn")
 app.include_router(swap_router)
+import refmod  # noqa: E402  (Create a RefMod: pictures and clips saved as a MiniMax H3 reference, a Library action, beside this file)
+refmod_router, refmod_build, refmod_title, refmod_source, refmod_saved = refmod.attach(HOME, PACK, SPARK, inside, relative, media_seconds)
+app.include_router(refmod_router)
 import sound  # noqa: E402  (sound effects and foley: Stable Audio Open and MMAudio, run locally, beside this file)
 sound_router, sound_build, sound_title, sound_source = sound.attach(HOME, PACK, SPARK, inside, relative, held_room, media_seconds)
 app.include_router(action_router)

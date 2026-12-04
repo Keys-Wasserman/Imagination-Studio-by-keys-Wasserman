@@ -16,7 +16,7 @@ HARNESS = r"""
 const vm = require("vm"), fs = require("fs");
 globalThis.S = { platform: "spark", platform_label: "DGX SPARK · NVIDIA GB10 · H3-CUDA", presets: { small: { size: [864, 480] }, p720: { size: [1280, 720] }, sharp: { size: [1376, 768] } },
   sharp: { seed: 42, seconds: [8, 10], quality: "fh8" }, long: { 30: "30 s" }, ref2va: true, ref_media: true, reference_total: 12, sparks: { supported: true } };
-globalThis.TABS = ["Home", "Story", "Image", "Video", "Previs", "Sound", "Edit", "Create", "Production", "Import", "Motion Previs", "Agent", "Voice", "Music", "Foley", "Editor", "Graphics", "Finish", "Cast & Places", "Director", "Motion graphics", "Night shift", "Library", "Looks", "Machine", "Sparks", "Brains", "Updates", "Tutorial", "Nodes", "Settings"];
+globalThis.TABS = ["Home", "Story", "Image", "Video", "Previs", "Sound", "Edit", "Create", "Production", "Import", "Motion Previs", "Agent", "Voice", "Music", "Foley", "Editor", "Graphics", "Finish", "Prompt Builder", "Cast & Places", "Director", "Motion graphics", "Night shift", "Library", "Looks", "Machine", "Sparks", "Brains", "Updates", "Tutorial", "Nodes", "Settings"];
 globalThis.tab = "Home"; globalThis.renders = 0; globalThis.render = () => { renders++; };
 globalThis.toasts = []; globalThis.toast = t => toasts.push(String(t));
 globalThis.calls = []; globalThis.answers = {};
@@ -755,13 +755,13 @@ def test_every_tab_has_one_room_and_old_links_still_work():
       go("Voice"); out.voice = tab; goRoom("edit"); out.edit = tab; goRoom("library"); out.lib = tab; go("Nowhere"); out.still = tab; out.names = TABS.map(t => TAB_NAMES[t] || "");
       C.goes = "video"; out.createVideo = roomOf("Create").id; C.goes = "edit"; out.createEdit = roomOf("Create").id; C.goes = "image"; out.createImage = roomOf("Create").id;
       out.keys = ROOMS.map(r => r.key);""")
-    assert out["rooms"] == ["Apps", "Video", "Image", "Sound", "Story", "Cast & Places", "Director", "Previs", "Motion graphics", "Edit", "Night shift", "Agent", "Library", "Looks", "Wasserman's Filmmaker Suite", "Nodes", "Machine", "Learn", "Settings"]
-    assert out["groups"] == [":Apps", "Creative Engines:Video,Image,Sound,Story,Cast & Places,Director,Previs,Motion graphics,Edit,Night shift", ":Agent", "Studio Vaults:Library,Looks,Wasserman's Filmmaker Suite,Nodes,Machine,Learn,Settings"]
+    assert out["rooms"] == ["Apps", "Video", "Prompt Builder", "Image", "Sound", "Story", "Cast & Places", "Director", "Previs", "Motion graphics", "Edit", "Night shift", "Agent", "Library", "Looks", "Wasserman's Filmmaker Suite", "Nodes", "Machine", "Learn", "Settings"]
+    assert out["groups"] == [":Apps", "Creative Engines:Video,Prompt Builder,Image,Sound,Story,Cast & Places,Director,Previs,Motion graphics,Edit,Night shift", ":Agent", "Studio Vaults:Library,Looks,Wasserman's Filmmaker Suite,Nodes,Machine,Learn,Settings"]
     assert out["homeless"] == ["Home", "Create"]  # home sits outside the rooms; Create is in Image and in Video
     assert (out["createVideo"], out["createEdit"], out["createImage"]) == ("video", "image", "image")
     assert out["voice"] == "Voice" and out["edit"] == "Edit" and out["lib"] == "Library" and out["still"] == "Library"
     assert all(out["names"])
-    assert out["keys"] == ["", "1", "2", "3", "4", "", "", "5", "", "6", "", "", "7", "8", "9", "", "0", "", ","]  # ⌥1 to ⌥9, ⌥0 and ⌥, for Settings
+    assert out["keys"] == ["", "1", "", "2", "3", "4", "", "", "5", "", "6", "", "", "7", "8", "9", "", "0", "", ","]  # ⌥1 to ⌥9, ⌥0 and ⌥, for Settings
 
 
 def test_the_sidebar_shows_both_groups_and_marks_the_room():
@@ -798,6 +798,17 @@ def test_each_engine_opens_on_a_landing_whose_cards_open_the_views():
     assert out["slate"] == ["Production", "slate"] and out["board"] == ["Production", "board"]
     assert [out["land_" + k] for k in ("story", "image", "video", "previs", "sound", "edit")] == ["Story", "Image", "Video", "Previs", "Sound", "Edit"]
     assert out["art"] == "slot" and not out["img"]  # no art is ready in the manifest: a plain panel, never a broken image
+
+
+def test_video_face_fix_opens_on_video_with_a_finished_clip():
+    out = run("""globalThis.ACT = { open: null }; globalThis.actPanel = () => el("div", {}, "face fix controls");
+      answers["/api/library"] = [{ kind: "video", path: "renders/clip.mp4" }];
+      out.card = !!button(viewVideo(), "Fix faces");
+      await videoFaceOpen(); out.first = VIDEO_FACE.clip; out.picker = text(viewVideo()).includes("Use this clip");
+      await videoFaceOpen("renders/clip.mp4");
+      out.place = tab; out.source = ACT.open.path; out.controls = text(viewVideo()).includes("face fix controls");""")
+    assert out == {"card": True, "first": "renders/clip.mp4", "picker": True,
+                   "place": "Video", "source": "renders/clip.mp4", "controls": True}
 
 
 def test_create_carries_what_the_prompt_goes_to_as_one_small_control():
@@ -840,6 +851,29 @@ def test_the_palette_finds_actions_and_runs_them():
     assert out["agent"] == "Agent" and out["still"] == ["Create", "image"]
     assert "Ask your agent" in out["blender"] and "Brains & tools" in out["blender"]
     assert out["updates"] == "Updates"
+
+
+def test_palette_indexes_new_video_room_and_library_tools():
+    out = run("""globalThis.ACT = { open: null }; answers["/api/library"] = [];
+      const acts = palActions(), match = q => acts.filter(x => q.split(/\\s+/).every(w => x.words.includes(w))).map(x => x.label);
+      out.pixelai = match("pixelai face"); out.builder = match("prompt builder");
+      out.refmod = match("refmod"); out.csv = match("csv shot list");
+      await acts.find(x => x.label === "Fix faces").run(); out.opened = [tab, VIDEO_FACE.open];
+      acts.find(x => x.label === "Prompt Builder").run(); out.room = tab;""")
+    assert "Fix faces" in out["pixelai"] and "Prompt Builder" in out["builder"]
+    assert "Create a RefMod" in out["refmod"] and "Import a shot list CSV" in out["csv"]
+    assert out["opened"] == ["Video", True] and out["room"] == "Prompt Builder"
+
+
+def test_palette_finds_the_recent_features_by_their_own_words():
+    out = run("""answers["/api/library"] = [];
+      const acts = palActions(), match = q => acts.filter(x => q.split(/\\s+/).every(w => x.words.includes(w))).map(x => x.label);
+      out.found = ["break down", "share", "character sheet", "dialogue script", "chatterbox", "h3 image", "full size"].map(q => match(q));
+      acts.find(x => x.label === "Take the spoken lines from a script").run(); out.lines = [tab, C.goes, C.step];""")
+    want = ["Break down a clip", "Share a take", "Character sheets", "Take the spoken lines from a script", "Record a voice line", "New still or scouts", "Full-size viewer"]
+    for got, label in zip(out["found"], want):
+        assert label in got, (label, got)
+    assert out["lines"] == ["Create", "video", 2]
 
 
 def test_the_stage_offers_every_recipe_and_the_take_sheet_sets_one():
@@ -1481,7 +1515,7 @@ def test_each_new_room_is_named_in_the_sidebar_and_opens_its_own_page():
         got = out["rooms"][room]
         assert label in got["label"] and got["group"] == "engines" and got["fold"] == "more", got
         assert got["tab"] == tab and got["room"] == label and got["lit"] == [room] and got["icon"], got
-    assert out["engines"] == ["video", "image", "sound", "story", "cast", "director", "previs", "graphics", "edit", "night"]
+    assert out["engines"] == ["video", "builder", "image", "sound", "story", "cast", "director", "previs", "graphics", "edit", "night"]
     assert "Graphics" in out["editTabs"] and "Finish" in out["editTabs"] and out["finishRoom"] == "Edit" and out["train"]
 
 

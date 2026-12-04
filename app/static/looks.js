@@ -83,7 +83,7 @@ function lookCard(r) { const st = r.installing, busy = lookBusy(r), dead = r.sta
     : r.installed ? el("span", { class: "tag2 ok" }, "Installed") : null;
   const use = !r.installed || busy || dead ? null
     : r.status === "action" ? (typeof actHubButton === "function" ? actHubButton(r) : null)
-    : r.target === "image" ? el("button", { type: "button", class: "small", title: "Opens Edit a picture with this look on", onclick: () => edUse(r) }, "Use in Image")
+    : r.target === "image" || r.target === "h3-image" ? el("button", { type: "button", class: "small", title: "Opens Edit a picture with this look on", onclick: () => edUse(r) }, "Use in Image")
     : el("button", { type: "button", class: "small" + (on ? " on" : ""), title: "Puts this look on the clip in Create", onclick: () => lookUseVideo(r) }, on ? "On in Video" : "Use in Video");
   return el("div", { class: "lookcard" + (on ? " on" : "") + (dead || gated ? " off" : ""), "data-lora": r.id },
     cover,

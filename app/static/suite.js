@@ -60,15 +60,49 @@ function suApps() { const list = (SU.apps && SU.apps.length ? SU.apps : SUITE_AP
   return list; }
 const suSendout = () => { const n = typeof document !== "undefined" && document.getElementById && document.getElementById("su-sendout"); if (n && n.scrollIntoView) n.scrollIntoView({ behavior: "smooth", block: "start" }); };
 function suAppCard(a, act) { const role = SU_ROLE[a.id] || "info", slug = SU_ICON[a.id];
-  const [tag, cls, run] = role === "in" ? ["Bring in", "t", act.bring] : role === "dailies" ? ["Send out · dailies", "", act.dailies] : role === "timeline" ? ["Send out · timeline", "", suSendout]
+  const toPanel = () => { const n = document.getElementById("su-blockout"); if (n && n.scrollIntoView) n.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  const [tag, cls, run] = a.id === "blockout" ? ["Open · bring in", "t", toPanel] : role === "in" ? ["Bring in", "t", act.bring] : role === "dailies" ? ["Send out · dailies", "", act.dailies] : role === "timeline" ? ["Send out · timeline", "", suSendout]
     : role === "previs" ? ["Open in Previs", "", () => go("Motion Previs")] : ["Works alongside", "", null];
   const pic = slug ? el("img", { class: "su-icon", src: "art/suite/" + slug + ".webp", alt: "", loading: "lazy", decoding: "async" }) : el("span", { class: "su-icon blank" }, icon(a.id === "fountain" ? "doc" : "suite"));
   const kids = [pic, el("div", { class: "su-txt" }, el("b", {}, a.name), el("span", {}, a.what || ""),
     a.by ? el("small", { class: "su-by" }, "by " + a.by + (a.licence ? " · " + a.licence : "")) : null), el("span", { class: "tag2 " + cls }, tag)];
   return run ? el("button", { class: "su-app", type: "button", title: tag + ": " + a.name, onclick: run }, ...kids) : el("div", { class: "su-app still" }, ...kids); }
+/* Blockout beside the Studio (app/blockout.py): open it on this computer, and take its newest shot export in without
+   zipping it by hand. The state names folders of this computer, so it answers only here (suite.local). */
+const BLK = { state: null, loading: false, busy: "", said: "" };
+async function blkLoad() { if (BLK.loading) return; BLK.loading = true;
+  try { BLK.state = await api("/api/suite/blockout"); } catch (e) { BLK.state = { installed: false, why: e.message, exports: [], away: true }; }
+  BLK.loading = false; if (tab === "Import") render(); }
+async function blkOpen() { BLK.busy = "open"; render();
+  try { const r = await api("/api/suite/blockout/open", {}); toast(r.started ? "Blockout is opening on this computer's desktop" : r.why); BLK.state = null; }
+  catch (e) { toast(e.message); } BLK.busy = ""; render(); }
+async function blkBring(one) { BLK.busy = one ? one.folder : "latest"; BLK.said = ""; render();
+  try { const j = await api("/api/suite/blockout/latest", one ? { folder: one.folder } : {}); SU.cur = j;
+    toast("Brought in " + (j.title || "the Blockout shot") + ": " + count((j.shots || []).length, "shot") + (j.motion ? ", with a motion pack" : ""));
+    try { SU.imports = await api("/api/suite/imports"); } catch {} }
+  catch (e) { BLK.said = e.message; } BLK.busy = ""; render(); }
+function blockoutPanel() {
+  if (!BLK.state) { blkLoad(); return el("div", { class: "panel", id: "su-blockout" }, el("h2", {}, "Blockout"), el("div", { class: "note" }, "Looking for Blockout…")); }
+  const st = BLK.state, when = t => new Date(t * 1000).toLocaleString();
+  const ago = st.exports || [];
+  return el("div", { class: "panel stack", id: "su-blockout" },
+    el("div", { class: "row" }, el("h2", { class: "fit" }, "Blockout"),
+      el("button", { class: "small fit", title: "Look again for Blockout and its exports", onclick: () => { BLK.state = null; render(); } }, "Refresh")),
+    el("div", { class: "note su-flat" }, "Stage the shot in grey boxes, export it from Blockout's Deliver panel, then bring the export in here: its reference clip, stills, prompt and a Motion Previs pack."),
+    st.away ? el("div", { class: "note" }, "Blockout opens on the Studio's own computer: " + st.why) :
+    st.installed ? el("div", { class: "row" },
+      el("button", { class: "hot fit", disabled: !!BLK.busy || st.running, onclick: blkOpen }, st.running ? "Blockout is open" : BLK.busy === "open" ? "Opening…" : "Open Blockout"),
+      el("button", { class: "fit", disabled: !!BLK.busy || !ago.length, onclick: () => blkBring(null) }, BLK.busy === "latest" ? "Bringing in…" : "Bring in the latest export"), el("span"))
+      : el("div", { class: "note", style: "color:var(--warn)" }, st.why, " ", el("code", {}, "bash scripts/setup-blockout.sh")),
+    BLK.said ? el("div", { class: "note vt-bad" }, BLK.said) : null,
+    st.away ? null : ago.length ? el("div", { class: "list" }, ago.map(one => el("div", { class: "row", style: "align-items:center;margin:4px 0" },
+      el("span", { class: "fit" }, el("b", {}, one.project + " · " + one.scene.replace(/-/g, " ") + " · shot " + one.shot), el("span", { class: "note", style: "margin:0 0 0 8px" }, when(one.modified))),
+      el("button", { class: "small fit", disabled: !!BLK.busy, onclick: () => blkBring(one) }, BLK.busy === one.folder ? "Bringing in…" : "Bring in"))))
+      : el("div", { class: "note" }, "No shot exports found yet. Blockout's projects are looked for in Documents, Desktop, Projects, Videos and your home folder (BLOCKOUT_PROJECTS sets others)."));
+}
 function viewImport() {
   if (SU.apps === null) { suLoad().then(() => { if (tab === "Import") render(); }); }
-  const input = el("input", { type: "file", multiple: true, class: "hide", accept: ".json,.zip,.fountain,.fdx,.txt,.md,.scriptbreak", onchange: () => suiteUpload([...input.files]) });
+  const input = el("input", { type: "file", multiple: true, class: "hide", accept: ".json,.zip,.fountain,.fdx,.txt,.md,.scriptbreak,.csv", onchange: () => suiteUpload([...input.files]) });
   const zone = el("div", { class: "dropzone", tabindex: "0", role: "button", "aria-label": "Choose files to bring in", onclick: () => input.click(), onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
     ondragover: e => { e.preventDefault(); zone.classList.add("over"); }, ondragleave: () => zone.classList.remove("over"), ondrop: e => { e.preventDefault(); zone.classList.remove("over"); suiteUpload([...e.dataTransfer.files]); } },
     input, el("span", { class: "eyebrow" }, SU.busy ? "Reading…" : "Drop files here"), el("b", {}, SU.busy ? "Turning it into shots" : "A screenplay, a board, a previs package or a storyboard"),
@@ -84,6 +118,7 @@ function viewImport() {
     vaultHead("suite", "Wasserman's Filmmaker Suite", "The entire Wasserman Filmmaker Suite of apps, built in: bring work in, send the cut out."),
     el("div", { class: "su-apps" }, suApps().map(a => suAppCard(a, act))),
     el("div", { class: "su-gap" }, zone),
+    el("div", { class: "su-gap" }, blockoutPanel()),
     el("details", { class: "fold" }, el("summary", {}, "What it reads"),
       el("div", { class: "note su-flat" }, "Fountain or Final Draft scripts, a ScriptBreak project, Cork Board or Master Canvas JSON, a Master Canvas hand-off, a Storyboard Reference export or a Blockout package (.zip), or a Slate project.json.")),
     el("div", { class: "split su-gap" },

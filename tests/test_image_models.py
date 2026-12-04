@@ -473,6 +473,49 @@ if __name__ == "__main__":
             print("ok", name)
 
 
+def test_an_h3_image_edit_takes_its_own_loras():
+    """MiniMax H3 Image takes LoRAs made for it (the hub's "h3-image" ones), not Qwen's; camera angles stay Qwen's."""
+    import picture_edit as E
+    from fastapi import HTTPException
+
+    home = Path(tempfile.mkdtemp())
+    (home / "uploads").mkdir()
+    (home / "uploads/room.png").write_bytes(b"png")
+    os.environ["SPARK_MODELS"] = str(home / "models")
+    installed = [{"id": "h3-image", "label": "MiniMax H3 Image", "note": ""}]
+    asked_for = []
+
+    def resolve(asked, target):
+        asked_for.append(target)
+        return [{"id": "real", "path": "/loras/real.safetensors", "strength": 0.5, "trigger": "ph0t0r34l"}] if asked else []
+
+    _, build = E.attach(home, ROOT, True, resolve, lambda path: home / path, lambda path: str(path), lambda: installed)
+    _, env, _ = build({"image": "uploads/room.png", "prompt": "a photograph of the room", "image_model": "h3-image",
+                       "resolution": 2048, "loras": [{"id": "real"}]}, "h1")
+    assert asked_for[-1] == "h3-image" and env["LORA"] == "/loras/real.safetensors:0.5"
+    assert json.loads(Path(env["SET_FILE"]).read_text())[0][0].startswith("ph0t0r34l ")  # the trigger opens the prompt
+    for params in ({"angles": [{"direction": "back"}]}, {"base": True}):
+        try:
+            build({"image": "uploads/room.png", "prompt": "night", "image_model": "h3-image", "resolution": 2048, **params}, "h2")
+            raise AssertionError(f"{params} was accepted")
+        except HTTPException as error:
+            assert "Qwen 2.1 Turbo's" in error.detail, error.detail
+
+
+def test_the_h3_image_workflow_chains_its_loras():
+    import spark_generate as G
+
+    class Args:
+        model, width, height, steps = "h3-image", 2048, 1152, None
+
+    plain = G.h3image_workflow(Args, "night", 3, ("room.png",))
+    assert plain["12"]["inputs"]["model"] == ["1", 0] and not any(n["class_type"] == "LoraLoaderModelOnly" for n in plain.values())
+    w = G.h3image_workflow(Args, "night", 3, ("room.png",), (("hub_a.safetensors", 0.5), ("hub_b.safetensors", 0.8)))
+    assert w["80"]["inputs"] == {"model": ["1", 0], "lora_name": "hub_a.safetensors", "strength_model": 0.5}
+    assert w["81"]["inputs"]["model"] == ["80", 0] and w["81"]["inputs"]["strength_model"] == 0.8
+    assert w["12"]["inputs"]["model"] == ["81", 0]
+
+
 def test_h3_image_is_offered_only_with_its_files_and_a_comfyui_that_knows_it():
     import server
 
@@ -555,7 +598,12 @@ def test_the_h3_image_workflow_follows_comfys_template_and_edits_from_pictures()
     class Args:
         model, width, height, steps = "h3-image", 1152, 2048, None
 
-    w = G.h3image_workflow(Args, 'A sign that reads "KEEPERS REST"', 7)
+    had = G.MODELS
+    G.MODELS = Path(tempfile.mkdtemp())  # no files on disk: the install's own int8 checkpoint and encoder are named
+    try:
+        w = G.h3image_workflow(Args, 'A sign that reads "KEEPERS REST"', 7)
+    finally:
+        G.MODELS = had
     assert w["1"]["inputs"]["unet_name"] == "minimax_h3_image_pruned_int8_convrot.safetensors"
     assert w["3"]["inputs"] == {"clip_name": G.H3_TEXT, "type": "minimax", "device": "default"}  # MiniMax H3's text encoder, FastH3's file
     assert w["4"]["inputs"]["vae_name"] == "minimax_h3_image_vae_fp16.safetensors"
@@ -588,3 +636,16 @@ def test_the_installer_adds_h3_image_by_name_and_moves_comfyui_only_then():
     # the text encoder is fetched only where FastH3's copy of the same file is not on disk
     assert '[ -s "$MODELS/FastH3-Comfy/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors" ] \\\n    || fetch Comfy-Org/MiniMax-H3-Image' in block
     assert "--h3-image" in (ROOT / "oneshot-setup.sh").read_text()
+
+
+def test_an_h3_image_edit_is_made_at_about_4_mp_in_the_pictures_shape():
+    """The page's default for MiniMax-H3-Image ("About 4 MP, the picture's shape"): not the picture's own size, which
+    the other models keep (512x512 to 1536x1536)."""
+    import spark_edit as SE
+
+    for source in ((1024, 1024), (5472, 3072), (640, 480), (7968, 2112)):
+        w, h = SE.h3_canvas(source)
+        assert w % 32 == 0 and h % 32 == 0
+        assert abs(w * h / (2048 * 2048) - 1) < 0.05, (source, w, h)
+        assert abs(w / h - source[0] / source[1]) < 0.03 * source[0] / source[1], (source, w, h)
+    assert SE.h3_canvas((1024, 1024)) == (2048, 2048)

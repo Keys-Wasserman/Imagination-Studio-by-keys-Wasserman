@@ -136,9 +136,20 @@ def flux3_workflow(args, pictures: list[str], shown: list[str], prompt: str, see
     return w
 
 
+H3_AREA = 2048 * 2048  # MiniMax-H3-Image's default edit: about 4 MP, the area its conditioning node defaults to
+
+
+def h3_canvas(source: tuple[int, int], area: int = H3_AREA) -> tuple[int, int]:
+    """About ``area`` pixels in the shape of ``source``, each side a multiple of 32 and at least 256."""
+
+    w, h = source
+    scale = (area / (w * h)) ** 0.5
+    return max(256, round(w * scale / 32) * 32), max(256, round(h * scale / 32) * 32)
+
+
 def workflow(args, pictures: list[str], prompt: str, seed: int, loras: list[tuple[str, float]], made: tuple[int, int] | None = None) -> dict:
     w = {
-        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": sg.QWEN_BASE if args.base else sg.QWEN, "weight_dtype": "default"}},
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": sg.QWEN_BASE if args.base else sg.qwen_file(), "weight_dtype": "default"}},
         "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": sg.QWEN_TEXT, "type": "qwen_image", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": sg.QWEN_VAE}},
         # the pictures are seen by the text encoder and spliced into the sequence as latents; the node's own latent is
@@ -200,8 +211,10 @@ def main() -> None:
     args.steps_set = "--steps" in sys.argv[1:]
     flux3 = args.model in sg.FLUX3
     h3image = args.model in sg.H3IMAGE
-    if (flux3 or h3image) and (args.base or args.lora):
-        sys.exit("image LoRAs and the base model are Qwen-Image-2.1's: " + ("MiniMax-H3-Image" if h3image else "FLUX3-K") + " takes neither")
+    if flux3 and (args.base or args.lora):
+        sys.exit("image LoRAs and the base model are Qwen-Image-2.1's: FLUX3-K takes neither")
+    if h3image and args.base:  # MiniMax-H3-Image takes LoRAs of its own (the hub's "h3-image" ones), not Qwen's base model
+        sys.exit("the base model is Qwen-Image-2.1's: MiniMax-H3-Image has none")
     for path in args.image:
         if not Path(path).is_file():
             sys.exit(f"no picture at {path}")
@@ -209,9 +222,9 @@ def main() -> None:
         sys.exit(f"at most {edit_plan.PICTURES} pictures in one edit, got {len(args.image)}")
     if bool(args.width) != bool(args.height):
         sys.exit("--width and --height go together")
-    if args.width and edit_plan.refused(args.width, args.height):
+    if args.width and not h3image and edit_plan.refused(args.width, args.height):
         sys.exit(edit_plan.refused(args.width, args.height))
-    if args.resolution % 32 or not 256 <= args.resolution <= 2048:
+    if args.resolution % 32 or not 256 <= args.resolution <= (4096 if h3image else 2048):
         sys.exit("--resolution is a multiple of 32 between 256 and 2048")
     edits = json.loads(Path(args.set[1:]).read_text() if args.set.startswith("@") else args.set) if args.set else [[args.prompt, args.output]]
     if not edits or any(not str(p).strip() or not o for p, o in edits):
@@ -230,7 +243,7 @@ def main() -> None:
     sg.ensure_server("flux3" if flux3 else "h3image" if h3image else "image")
     if flux3 and not sg.installed("unet", sg.flux3_unet(args.model)):
         sys.exit(f"{args.model} is not installed: oneshot-setup-spark.sh --flux3")
-    if h3image and not sg.installed("unet", sg.H3IMAGE[args.model][0]):
+    if h3image and not sg.installed("unet", sg.h3image_unet(args.model)):
         sys.exit("MiniMax-H3-Image is not installed: oneshot-setup-spark.sh --h3-image")
     if args.base and not sg.installed("unet", sg.QWEN_BASE):
         sys.exit("the base model is not installed: oneshot-setup-spark.sh --image-edit fetches Qwen-Image-2.1 (14 GB; Qwen Research License, non-commercial)")
@@ -242,6 +255,11 @@ def main() -> None:
     sizes = [edit_plan.picture_size(path) for path in args.image]
     plan = edit_plan.canvas(*sizes[0], args.size, args.resolution, (args.width, args.height) if args.width else None, args.most)
     made, size = tuple(plan["made"]), tuple(plan["size"])
+    if h3image and args.size == "source" and not args.width:
+        # MiniMax-H3-Image is soft below about 4 MP: its edit is made, and kept, at about 2048x2048 pixels in the edited
+        # picture's shape (what the page offers as "About 4 MP, the picture's shape"), not at the picture's own size
+        made = size = h3_canvas(sizes[0])
+        plan = {**plan, "source": made, "note": ""}
     if h3image:  # its canvas is in steps of 32: the edit is made on the nearest one inside, and brought back below
         made = tuple(max(sg.H3IMAGE_MULTIPLE, side // sg.H3IMAGE_MULTIPLE * sg.H3IMAGE_MULTIPLE) for side in made)
     if plan["note"]:
@@ -256,7 +274,7 @@ def main() -> None:
             other = made if tuple(plan["source"]) != made else None
             if h3image:
                 canvas = argparse.Namespace(model=args.model, width=made[0], height=made[1], steps=args.steps if args.steps_set else None)
-                item, seconds = sg.render(sg.h3image_workflow(canvas, prompt, noise, tuple(pictures)), "12")
+                item, seconds = sg.render(sg.h3image_workflow(canvas, prompt, noise, tuple(pictures), tuple(loras)), "12")
             elif flux3:
                 item, seconds = sg.render(flux3_workflow(args, pictures, shown, prompt, noise, other), "12")
             else:

@@ -87,7 +87,10 @@ def test_the_catalogue_reads_its_names_from_the_code(machine):
     assert ids["fasth3-int8"]["expected"].name == generate["FASTH3"]["int8"]
     assert ids["h3-text-encoder"]["expected"] == machine["models"] / "FastH3-Comfy/text_encoders" / generate["H3_TEXT"]
     assert ids["h3-video-vae"]["expected"].name == generate["H3_VAE"]  # an os.environ.get default is read too
-    assert ids["music3-weights"]["members"] == discover.literals(ROOT / "app" / "music.py")["WEIGHTS"]
+    music = discover.literals(ROOT / "app" / "music.py")
+    # the DiT and the DAV are members; the text encoder is either of TEXT_ENCODERS (checked, not a member)
+    assert ids["music3-weights"]["members"] == tuple(p for p in music["WEIGHTS"] if p not in music["TEXT_ENCODERS"])
+    assert ids["music3-weights"]["check"] is not None
     assert ids["drama3-checkpoint"]["expected"] == machine["home"] / "models" / "drama-3"
     presets = json.loads((ROOT / "app/lora-presets.json").read_text())
     assert ids["lora:wasserman-80s-horror"]["sha256"] == next(p["sha256"] for p in presets if p["id"] == "wasserman-80s-horror")
