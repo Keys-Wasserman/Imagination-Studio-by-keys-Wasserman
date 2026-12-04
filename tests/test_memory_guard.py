@@ -363,3 +363,28 @@ def test_a_fast_fall_from_far_above_the_floor_is_a_model_loading_not_a_machine_r
     samples = [(0.0, 60000), (0.25, 57500)]
     assert G.verdict(samples, floor) == ""
     assert "falling by" in G.verdict([(0.0, 40000), (0.25, 20000)], floor)
+
+
+def test_a_rate_stop_is_held_until_it_has_lasted_half_a_second():
+    pending = [None]
+    why = "29732 MB available and falling by 26701 MB a second, which is under 4146 MB within a second (the floor is 12440 MB)"
+    assert G.hold_rate_stop(why, 10.0, pending) == ""
+    assert G.hold_rate_stop(why, 10.2, pending) == ""
+    assert G.hold_rate_stop(why, 10.5, pending) == why
+
+
+def test_a_one_shot_rate_stop_that_clears_is_dropped():
+    pending = [None]
+    why = "29732 MB available and falling by 26701 MB a second"
+    assert G.hold_rate_stop(why, 1.0, pending) == ""
+    assert G.hold_rate_stop("", 1.1, pending) == ""
+    assert pending[0] is None
+    # a later spike starts the clock again, it does not inherit the old one
+    assert G.hold_rate_stop(why, 1.6, pending) == ""
+    assert G.hold_rate_stop(why, 2.0, pending) == ""
+
+
+def test_the_absolute_floor_is_not_held():
+    pending = [None]
+    why = "100 MB available, under the floor of 12440 MB"
+    assert G.hold_rate_stop(why, 0.0, pending) == why

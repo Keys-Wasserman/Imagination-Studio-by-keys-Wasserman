@@ -107,6 +107,10 @@ POLL_S, RATE_WINDOW_S, STALL_WINDOW_S, STALL_SHARE = 0.05, 0.25, 2.0, 0.5
 # (MiniMax Music 3 from a warm page cache on a Radeon 8060S, 128 GB): the render was stopped with seven times the
 # floor still free. The absolute floor is not affected.
 RATE_MARGIN = 4
+# How long a rate-rule stop must keep being true before the server is killed. A one-shot allocation at the start of a
+# prompt (Dust Run S06A-k1: 29732 MB available, falling by 26701 MB a second, before the first sampling step; the
+# retry finished) is gone by the next checks. A sustained fall is still stopped, and the absolute floor is not delayed.
+RATE_CONFIRM_S = 0.5
 
 
 # ---------- the machine ----------
@@ -1082,6 +1086,22 @@ def alive(pid: int) -> bool:
         return False
 
 
+
+def hold_rate_stop(why: str, now: float, pending: list) -> str:
+    """Hold a rate-rule stop until it has been true for RATE_CONFIRM_S. ``pending`` is a one-item list, the time the
+    rate rule first became true, or None. The absolute floor and the stall rule are returned at once."""
+
+    if not why or "falling by" not in why:
+        pending[0] = None
+        return why
+    if pending[0] is None:
+        pending[0] = now
+        return ""
+    if now - pending[0] < RATE_CONFIRM_S:
+        return ""
+    return why
+
+
 def watch(pid: int, floor: int, say=print) -> int:
     """Stand beside the server ``pid`` until it ends: keep free memory from being crowded out by the model files'
     page cache, and stop the server when verdict() says so. Returns 3 when it stopped it."""
@@ -1098,6 +1118,7 @@ def watch(pid: int, floor: int, say=print) -> int:
     except OSError:
         pass
     meter, samples, stalls, releasing, released = Meter(), [], [], [None], [0.0, 0]
+    rate_pending = [None]
     keep = keep_free_mb(floor)
     try:  # what the machine had before this server took anything: room_mb() reads it while the server runs
         scratch = state_file() + ".tmp"
@@ -1132,7 +1153,7 @@ def watch(pid: int, floor: int, say=print) -> int:
                 stalls.pop(0)
             if now - stalls[0][0] >= STALL_WINDOW_S * 0.9:
                 stalled = (stall - stalls[0][1]) / 1e6 / (now - stalls[0][0])
-        why = verdict(samples, floor, stalled)
+        why = hold_rate_stop(verdict(samples, floor, stalled), now, rate_pending)
         if why:
             try:
                 os.kill(pid, signal.SIGKILL)
