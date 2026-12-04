@@ -112,6 +112,16 @@ case "${1:-start}" in
     pgrep -f "$MATCH" >/dev/null && { echo "already running"; exit 0; }
     [ -x "$PREFIX/venv/bin/python" ] && [ -f "$PREFIX/ComfyUI/main.py" ] || { echo "run oneshot-setup-spark.sh first: nothing at $PREFIX" >&2; exit 1; }
     rm -f "$COMFY_KIND"
+    # the last server's log is kept, not overwritten: comfy.log.1 is the previous run's, up to STUDIO_COMFY_LOGS (5)
+    # of them (a crash's own log survives the next job's restart; spark_generate.py also copies it aside at the crash)
+    KEEP="${STUDIO_COMFY_LOGS:-5}"
+    case "$KEEP" in ''|*[!0-9]*) KEEP=5;; esac
+    if [ "$KEEP" -ge 1 ] && [ -s "$COMFY_LOG" ]; then
+      for ((I = KEEP - 1; I >= 1; I--)); do
+        if [ -e "$COMFY_LOG.$I" ]; then mv -f "$COMFY_LOG.$I" "$COMFY_LOG.$((I + 1))"; fi
+      done
+      mv -f "$COMFY_LOG" "$COMFY_LOG.1"
+    fi
     nohup setsid bash "$0" run > "$COMFY_LOG" 2>&1 < /dev/null &
     echo "ComfyUI starting on 127.0.0.1:$PORT (log: $COMFY_LOG)";;
   *) echo "usage: comfy.sh start|stop|status" >&2; exit 2;;
