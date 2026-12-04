@@ -102,6 +102,15 @@ MEASURED = {"int8": ((15_390, 57_575), (39_216, 62_187), (39_216, 64_200), (59_8
             "bf16": ((7_290, 75_369), (7_360, 74_805), (15_390, 75_898), (16_560, 75_841), (16_560, 76_160), (25_760, 76_237),
                      (30_360, 76_505), (34_960, 76_600))}
 POLL_S, RATE_WINDOW_S, STALL_WINDOW_S, STALL_SHARE = 0.05, 0.25, 2.0, 0.5
+# The rate rule (verdict) only judges a machine within RATE_MARGIN floors of running out. Loading a model's weights
+# takes 20 to 30 GB from MemAvailable in a quarter of a second, an extrapolated 90 GB a second, at 90 GB available
+# (MiniMax Music 3 from a warm page cache on a Radeon 8060S, 128 GB): the render was stopped with seven times the
+# floor still free. The absolute floor is not affected.
+RATE_MARGIN = 4
+# How long a rate-rule stop must keep being true before the server is killed. A one-shot allocation at the start of a
+# prompt (Dust Run S06A-k1: 29732 MB available, falling by 26701 MB a second, before the first sampling step; the
+# retry finished) is gone by the next checks. A sustained fall is still stopped, and the absolute floor is not delayed.
+RATE_CONFIRM_S = 0.5
 
 
 # ---------- the machine ----------
@@ -972,7 +981,8 @@ def verdict(samples: list[tuple[float, int]], floor: int, stalled: float = 0.0) 
     server only under twice the floor available: loading the models from a cold start (the text encoder, then
     42 GB of H3 staged from the page cache) has the kernel reclaim cache for seconds, which it counts as waiting
     on memory, with half the machine still available (a 2-minute clip was stopped so with 62 GB available, and
-    ran to the end without the stop). Running out is caught by the floor and the rate of the fall."""
+    ran to the end without the stop). Running out is caught by the floor and, within RATE_MARGIN floors of it, by
+    the rate of the fall: a weight load's fast fall from far above the floor is not a machine running out."""
 
     now, free = samples[-1]
     if free < floor:
@@ -980,7 +990,7 @@ def verdict(samples: list[tuple[float, int]], floor: int, stalled: float = 0.0) 
     before = next(((t, m) for t, m in samples if now - t <= RATE_WINDOW_S), samples[-1])
     if now - before[0] >= RATE_WINDOW_S * 0.6:
         fall = (before[1] - free) / (now - before[0])
-        if fall > 0 and free - fall < floor / 3:
+        if fall > 0 and free < RATE_MARGIN * floor and free - fall < floor / 3:
             return (f"{free} MB available and falling by {fall:.0f} MB a second, which is under {floor // 3} MB within a second "
                     f"(the floor is {floor} MB)")
     if STALL_SHARE and stalled >= STALL_SHARE and free < 2 * floor:
@@ -1076,6 +1086,22 @@ def alive(pid: int) -> bool:
         return False
 
 
+
+def hold_rate_stop(why: str, now: float, pending: list) -> str:
+    """Hold a rate-rule stop until it has been true for RATE_CONFIRM_S. ``pending`` is a one-item list, the time the
+    rate rule first became true, or None. The absolute floor and the stall rule are returned at once."""
+
+    if not why or "falling by" not in why:
+        pending[0] = None
+        return why
+    if pending[0] is None:
+        pending[0] = now
+        return ""
+    if now - pending[0] < RATE_CONFIRM_S:
+        return ""
+    return why
+
+
 def watch(pid: int, floor: int, say=print) -> int:
     """Stand beside the server ``pid`` until it ends: keep free memory from being crowded out by the model files'
     page cache, and stop the server when verdict() says so. Returns 3 when it stopped it."""
@@ -1092,6 +1118,7 @@ def watch(pid: int, floor: int, say=print) -> int:
     except OSError:
         pass
     meter, samples, stalls, releasing, released = Meter(), [], [], [None], [0.0, 0]
+    rate_pending = [None]
     keep = keep_free_mb(floor)
     try:  # what the machine had before this server took anything: room_mb() reads it while the server runs
         scratch = state_file() + ".tmp"
@@ -1126,7 +1153,7 @@ def watch(pid: int, floor: int, say=print) -> int:
                 stalls.pop(0)
             if now - stalls[0][0] >= STALL_WINDOW_S * 0.9:
                 stalled = (stall - stalls[0][1]) / 1e6 / (now - stalls[0][0])
-        why = verdict(samples, floor, stalled)
+        why = hold_rate_stop(verdict(samples, floor, stalled), now, rate_pending)
         if why:
             try:
                 os.kill(pid, signal.SIGKILL)
