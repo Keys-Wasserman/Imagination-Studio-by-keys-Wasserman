@@ -1566,8 +1566,9 @@ def main() -> None:
     except Exception as error:  # noqa: BLE001 - the server went away under the render: say why, not a traceback
         if not isinstance(error, (OSError, ConnectionError)) and type(error).__module__.split(".")[0] != "aiohttp":
             raise
-        kept = keep_crash_log()
-        sys.exit(stopped() or f"ComfyUI stopped answering during the render: {error} (log: {kept or side('log')})")
+        why = stopped()
+        kept = keep_crash_log(kind=copy_kind(why))
+        sys.exit(why or f"ComfyUI stopped answering during the render: {error} (log: {kept or side('log')})")
     finally:
         mac_release()
 
@@ -1587,18 +1588,31 @@ def mac_release() -> None:
 LIMIT_WORDS = ("temperature", "memory pressure", "free memory below", "telemetry")
 
 
-def keep_crash_log(now: float | None = None) -> Path | None:
-    """The server's log when it went away under a render, copied to comfy-crash-<time>.log beside it before the next
-    job's start rotates it: the last STUDIO_COMFY_CRASH_LOGS (10) are kept. A Python fault's first lines (a SIGSEGV's
-    'Fatal Python error' and the innermost frames) go to the job's own log too."""
+def copy_kind(why: str) -> str:
+    """Name the kept copy for what ended the server. A memory-guard stop is not a crash."""
 
+    if "protect the machine" in why:
+        return "guard"
+    if "workload limits" in why:
+        return "limits"
+    return "crash"
+
+
+def keep_crash_log(now: float | None = None, kind: str = "crash") -> Path | None:
+    """The server's log when it went away under a render, copied aside before the next job's start rotates it.
+    ``kind`` is crash (a fault), guard (the memory guard stopped it) or limits (the workload governor stopped it):
+    comfy-<kind>-<time>.log. The last STUDIO_COMFY_CRASH_LOGS (10) of each kind are kept. A Python fault's first
+    lines (a SIGSEGV's 'Fatal Python error' and the innermost frames) go to the job's own log too."""
+
+    if kind not in ("crash", "guard", "limits"):
+        kind = "crash"
     log = side("log")
     try:
         text = log.read_text(errors="replace")
     except OSError:
         return None
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-    kept = log.with_name(f"{log.stem}-crash-{stamp}.log")
+    kept = log.with_name(f"{log.stem}-{kind}-{stamp}.log")
     try:
         kept.write_text(text)
     except OSError:
@@ -1607,7 +1621,7 @@ def keep_crash_log(now: float | None = None) -> Path | None:
         keep = max(1, int(os.environ.get("STUDIO_COMFY_CRASH_LOGS", "10")))
     except ValueError:
         keep = 10
-    for old in sorted(log.parent.glob(f"{log.stem}-crash-*.log"))[:-keep]:
+    for old in sorted(log.parent.glob(f"{log.stem}-{kind}-*.log"))[:-keep]:
         try:
             old.unlink()
         except OSError:

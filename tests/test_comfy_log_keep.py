@@ -85,3 +85,45 @@ def test_no_log_no_copy(tmp_path, monkeypatch):
     import spark_generate as sg
     monkeypatch.setattr(sg, "PREFIX", tmp_path)
     assert sg.keep_crash_log() is None
+
+
+GUARD = """[INFO] got prompt
+[tensorfold] memory floor: 29732 MB available and falling by 26701 MB a second, which is under 4146 MB within a second (the floor is 12440 MB): stopping ComfyUI
+"""
+
+
+def test_a_memory_guard_stop_is_kept_as_a_guard_copy_not_a_crash(tmp_path, monkeypatch):
+    import spark_generate as sg
+    monkeypatch.setattr(sg, "PREFIX", tmp_path)
+    monkeypatch.delenv("SPARK_COMFY_PORT", raising=False)
+    sg.side("log").write_text(GUARD)
+    why = sg.stopped()
+    assert "protect the machine" in why
+    assert sg.copy_kind(why) == "guard"
+    kept = sg.keep_crash_log(now=1796237747.0, kind=sg.copy_kind(why))
+    assert re.fullmatch(r"comfy-guard-\d{8}-\d{6}\.log", kept.name)
+    assert kept.read_text() == GUARD
+    assert not list(tmp_path.glob("comfy-crash-*.log"))
+
+
+def test_a_fault_is_still_a_crash_copy(tmp_path, monkeypatch):
+    import spark_generate as sg
+    monkeypatch.setattr(sg, "PREFIX", tmp_path)
+    monkeypatch.delenv("SPARK_COMFY_PORT", raising=False)
+    sg.side("log").write_text(CRASH)
+    assert sg.copy_kind(sg.stopped()) == "crash"
+    kept = sg.keep_crash_log(now=1796237747.0)
+    assert re.fullmatch(r"comfy-crash-\d{8}-\d{6}\.log", kept.name)
+
+
+def test_guard_copies_do_not_evict_crash_copies(tmp_path, monkeypatch):
+    import spark_generate as sg
+    monkeypatch.setattr(sg, "PREFIX", tmp_path)
+    monkeypatch.delenv("SPARK_COMFY_PORT", raising=False)
+    monkeypatch.setenv("STUDIO_COMFY_CRASH_LOGS", "2")
+    sg.side("log").write_text("log\n")
+    for i in range(3):
+        sg.keep_crash_log(now=1796237747.0 + 60 * i, kind="crash")
+        sg.keep_crash_log(now=1796237747.0 + 60 * i, kind="guard")
+    assert len(list(tmp_path.glob("comfy-crash-*.log"))) == 2
+    assert len(list(tmp_path.glob("comfy-guard-*.log"))) == 2
