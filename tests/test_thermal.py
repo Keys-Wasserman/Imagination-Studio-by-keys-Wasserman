@@ -56,6 +56,46 @@ def test_sensor_parsers(tmp_path):
     assert mm.thermal_zones(str(tmp_path)) == (96.6, "acpitz (thermal_zone0)")
 
 
+def test_amd_gpu_edge_reads_the_amdgpu_edge_sensor_only(tmp_path):
+    def hwmon(n, name, milli, label=None):
+        (tmp_path / f"hwmon{n}").mkdir()
+        (tmp_path / f"hwmon{n}" / "name").write_text(name + "\n")
+        (tmp_path / f"hwmon{n}" / "temp1_input").write_text(milli)
+        if label is not None:
+            (tmp_path / f"hwmon{n}" / "temp1_label").write_text(label + "\n")
+    hwmon(0, "k10temp", "95000", "Tctl")       # the CPU's Tctl is not the GPU
+    hwmon(1, "amdgpu", "84000", "edge")        # a Strix Halo APU
+    hwmon(2, "amdgpu", "71500")                # an older driver: no label, temp1 is the edge
+    hwmon(3, "amdgpu", "-273000", "edge")      # nonsense
+    assert mm.amd_gpu_edge(str(tmp_path)) == 84.0
+    assert mm.amd_gpu_edge(str(tmp_path / "missing")) is None
+
+
+def test_without_nvidia_smi_the_amd_edge_is_the_gpu_reading(monkeypatch):
+    class NoSmi:
+        def nvidia_argv(self):
+            raise OSError("no nvidia-smi")
+    monkeypatch.setattr(mm, "_guard", lambda: NoSmi())
+    monkeypatch.setattr(mm.sys, "platform", "linux")
+    monkeypatch.setattr(mm, "amd_gpu_edge", lambda: 86.0)
+    monkeypatch.setattr(mm, "thermal_zones", lambda: (78.0, "acpitz (thermal_zone1)"))
+    now = mm.thermal_reading()
+    assert (now["gpu_c"], now["zone_c"], now["source"], now["reasons"]) == (86.0, 78.0, "amdgpu", None)
+    assert mm.too_hot(now, LIMITS) == "Cooling the GPU: 86 °C → 70 °C"
+    monkeypatch.setattr(mm, "amd_gpu_edge", lambda: None)  # no AMD GPU either: the zones alone, as before
+    assert mm.thermal_reading()["source"] == "zones"
+
+
+def test_the_live_stop_acts_on_an_amd_edge_reading():
+    acted = []
+    amd = lambda temp: {**gpu(temp), "reasons": None, "source": "amdgpu"}  # noqa: E731
+    readings = iter([amd(86), amd(90)])
+    stop = mm.ThermalStop(act=lambda job, why: acted.append((job["id"], why)), read=lambda: next(readings))
+    job = {"id": "m", "kind": "music", "status": "running"}
+    assert stop.tick([job], LIMITS) == ""
+    assert "90 °C" in stop.tick([job], LIMITS) and acted == [("m", "the GPU reached 90 °C (the stop is at 90 °C)")]
+
+
 def test_a_cool_machine_passes_at_once():
     job = {"id": "j", "kind": "video", "status": "running"}
     assert mm.thermal_admit(job, read=player([gpu(55, zone=70)]), limits=LIMITS) == ""
