@@ -23,16 +23,22 @@ def last_frame(video: Path, image: Path, env: dict | None = None) -> None:
                     "-q:v", "1", str(image)], check=True, env=env, timeout=120)
 
 
-def join(clips: list[Path], final: Path, total: float, fps: int, folder: Path, env: dict | None = None) -> None:
+def join(clips: list[Path], final: Path, total: float, fps: int, folder: Path, env: dict | None = None,
+         drop_first: list[bool] | None = None) -> None:
     """``clips`` one after another as ``final``, cut to ``total`` seconds. Every part after the first repeats the frame
-    it started from, so that frame (and its sound) is dropped."""
+    it started from, so that frame (and its sound) is dropped.
+
+    ``drop_first``: per part, whether it opened on the last frame of the part before. A part that started fresh (a
+    cut) keeps its first frame. None means every part after the first was chained, as before.
+    """
 
     listing = folder / "parts.txt"
     trimmed = []
     try:
         for index, clip in enumerate(clips):
             part = folder / f"join{index + 1:03d}.ts"
-            cut = ["-vf", "trim=start_frame=1,setpts=PTS-STARTPTS", "-af", f"atrim=start={1 / fps},asetpts=PTS-STARTPTS"] if index else []
+            drop = bool(index) if drop_first is None else (bool(index) and bool(drop_first[index]))
+            cut = ["-vf", "trim=start_frame=1,setpts=PTS-STARTPTS", "-af", f"atrim=start={1 / fps},asetpts=PTS-STARTPTS"] if drop else []
             trimmed.append(part)
             done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(clip), *cut, "-c:v", "libx264", "-crf", "17",
                                    "-preset", "medium", "-pix_fmt", "yuv420p", "-r", str(fps), "-c:a", "aac", "-b:a",

@@ -265,6 +265,13 @@ function lastFramePanel() { const set = p => { C.lastImage = p; C.prompt = ""; }
   if (C.lastImage) box.append(el("h3", {}, "Selected last frame"), el("div", { style: "max-width:420px" }, media(C.lastImage, { style: "width:100%;border-radius:8px" })));
   return box; }
 const isLong = () => !C.frames && Number(C.seconds) > 15;
+// Segment / SEGMENT headings in a long prompt stand in for the beats box when it is empty (app/long_prompt.py)
+function longPromptHasSegments(text) {
+  const nums = new Set(), re = /(?:^|[|\n])[ \t]*(?:[•\-*][ \t]*)?(?:Segment|SEGMENT)[ \t]+(\d+)/g;
+  let m; while ((m = re.exec(text || ""))) nums.add(m[1]);
+  return nums.size >= 2;
+}
+const longBeatsFilled = () => (C.beats || "").split("\n").some(l => l.trim()) || longPromptHasSegments(C.prompt);
 // Clip lengths (app/lengths.py). The model takes 17n + 5 frames at 24 a second and nothing in between: "seconds" is one
 // of the four usual lengths, "frames" a count of the user's own, and what is shown is always the exact time it gives.
 const exact = f => f + " frames · " + (f / S.lengths.fps).toFixed(3).replace(/\.?0+$/, "") + " s";
@@ -785,7 +792,7 @@ function viewCreate() {
       field("What happens to the characters inside the scene / clip", bind(C, "action", el("textarea", { placeholder: "He lifts the loaf with both hands, sets it down, looks at the camera and smiles." }))),
       field("Camera (optional)", bind(C, "camera", el("input", { placeholder: "The camera slowly pushes in throughout the single continuous shot." }))),
       isLong() ? field("Story beats (optional): one line per 15 s clip, in order; the last line holds for the rest", bind(C, "beats", el("textarea", { placeholder: "He rides down the chute.\nHe stops at the river and looks back.\nHe wades across carrying the bike." }))) : null,
-      isLong() ? el("div", { class: "note" }, "The model makes at most 15 s at a time, so this is rendered as " + Math.ceil(C.seconds / 15) + " clips, each opening on the last frame of the one before, then joined. Finished clips appear in the queue as they land. Expect the look to drift over many clips; beats help it stay on a story.") : null);
+      isLong() ? el("div", { class: "note" }, "The model makes at most 15 s at a time, so this is rendered as " + Math.ceil(C.seconds / 15) + " clips, each opening on the last frame of the one before, then joined. Finished clips appear in the queue as they land. Expect the look to drift over many clips; beats help it stay on a story. If the prompt already has Segment 1 / SEGMENT 1 headings, those are used when this box is empty. Without beats or those headings, every clip gets the same action, so the video repeats itself.") : null);
     showEstimate(C, est);
   } else if (C.step === 1) {
     if (isRef()) {
@@ -886,6 +893,7 @@ function viewCreate() {
       // how many Sparks this job may use, and what that means for it, before it is queued (sparks.js)
       el("div", { style: "margin-top:10px" }, sparksPick({ kind: isLong() ? "long" : "video", clips: 1, params: { loras: lorasOf(C), ...(isRef() ? { references: C.refs, reference_videos: C.refVideos, reference_audios: C.refAudios, ref_turbo: C.refPasses === "4" } : {}), ...(encoderOf() ? { text_encoder: encoderOf() } : {}) } })),
       el("div", { class: "row", style: "margin-top:10px" }, el("button", { class: "hot fit", disabled: !ready, onclick: async () => { try {
+        if (isLong() && !longBeatsFilled() && !confirm("Without story beats, each 15 second clip is told the same action, so the video will repeat itself. Add one line per clip in the Story beats box, or write Segment 1 / Segment 2 headings in the prompt. Queue anyway?")) return;
         const base = { prompt: C.prompt, image: noFrame() ? null : C.image, ...(typeof prefs === "function" && !prefs().presets.qa_gate ? { qa: false } : {}), ...(lastOf() ? { last_image: lastOf() } : {}), preset: C.preset, quality: C.quality, seed: C.seed, ...extras(), ...(isRef() ? { references: C.refs, ref_turbo: C.refPasses === "4", ...(refMedia() ? { reference_videos: await motionVideos(), reference_audios: C.refAudios, reference_video_sound: C.video_sound, ...(motionFields() ? { motion: { pack: C.motion.pack, layer: C.motion.layer, mode: C.motion.mode, measured: C.motion.measured || null, free: motionFree() }, pace: C.motion.pace || "auto", silent: paceOf(C.motion) === "flow" && !musicNamed() } : {}) } : {}) } : {}) };
         const named = titleOn() ? (C.title || "").trim().slice(0, 80) : "";
         const j = await api("/api/jobs", isLong() ? { kind: "long", title: named || S.long[C.seconds] + ": " + (C.action || C.scene || "Video").slice(0, 40), params: { ...base, total_seconds: Number(C.seconds), beats: (C.beats || "").split("\n") } }
@@ -1257,7 +1265,7 @@ function lessons() {
       { t: "Passes and limits", d: [S.ref2va_turbo ? "20 passes is the model as released. Turbo 4 passes is about 2.5 times faster and good for trying ideas." : "Reference clips use 20 plain passes.", "Reference clips are at most 15 seconds and are slower than plain FastH3 clips."], tip: "Speech rules are the same as in “Speech, sound and music”: fit the line to the clip length.", go: go(0, "Reference to video", { start: "refs" }) } ] }] : []),
     { id: "long", track: "Create", title: "Videos longer than 15 seconds", sub: "chained clips and story beats", steps: [
       { t: "Pick a long length", d: ["The model makes at most 15 seconds at a time. Choose 30 seconds or more under Length, up to 30 minutes, and the app renders several 15 second clips, each opening on the last frame of the one before, then joins them.", "Each clip waits for the one before, so a long video renders on this machine alone, whatever the Sparks setting says."], tip: "Not available with references or a last frame. Only an 18 second chain has been checked by eye; longer times are estimates.", go: go(0, "Length", { start: "text" }) },
-      { t: "Write story beats", d: ["With a long length a “Story beats” box appears. Write one line per 15 second clip, in order. The last line is used for every clip after it."], eg: "He rides down the chute.\nHe stops at the river and looks back.\nHe wades across carrying the bike.", tip: "Without beats every clip gets the same action, so the video repeats itself. “Show me in the app” sets the length to 30 seconds so the box is there.", go: go(0, "Story beats", { start: "text", seconds: "30" }) },
+      { t: "Write story beats", d: ["With a long length a “Story beats” box appears. Write one line per 15 second clip, in order. The last line is used for every clip after it. Segment 1 / SEGMENT 1 headings already in the prompt are also read as the beats of each clip when the box is empty."], eg: "He rides down the chute.\nHe stops at the river and looks back.\nHe wades across carrying the bike.", tip: "Without beats or Segment headings every clip gets the same action, so the video repeats itself. The Create page warns before queueing in that case. “Show me in the app” sets the length to 30 seconds so the box is there.", go: go(0, "Story beats", { start: "text", seconds: "30" }) },
       { t: "What to expect", d: ["Finished clips appear in the queue as they land. The look drifts a little with every clip, so faces and colors change over a long video, and sound does not carry across a join. For a film where each part must look right, use Story → Film and check each segment."], go: go(0, "Length") },
       { t: "Lay a song under it", d: ["When the long video is done, step 5 has “Lay a song under it”. It opens the Music tab with this video chosen: make a song there, or pick one, press “Use as soundtrack” under it and then “Lay it under”.", "The song sits under the video's own sound and is lowered while someone speaks. The result is a new file; the video is kept as it was."], go: go(4, "Queue this clip") } ] },
     { id: "image", track: "Create", title: "Images only", sub: "stills with Qwen 2.1, FLUX3-K or MOSS-Image", steps: [

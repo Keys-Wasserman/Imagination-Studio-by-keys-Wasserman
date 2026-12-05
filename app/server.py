@@ -65,6 +65,7 @@ import organize  # noqa: E402  (older takes moved into those folders when asked,
 import title_suggest  # noqa: E402  (an optional title for a take's folder from a local model, beside this file)
 import chain  # noqa: E402  (a long video's last frame and join, beside this file)
 import lengths  # noqa: E402  (which frame counts the model takes, beside this file)
+import long_prompt  # noqa: E402  (a long video's per-clip prompts: segments, beats, the continuation lead)
 sys.path.insert(0, str(PACK / "spark"))
 import memory_guard  # noqa: E402  (a DGX Spark's memory: what a clip needs and whether this machine has it, in spark/)
 import settings  # noqa: E402  (Settings: looks, layout, presets, settings.json, beside this file)
@@ -1044,7 +1045,7 @@ def compose_references(fields: dict, count: int) -> str:
         shot += " The sound of " + " and ".join(tracks) + " plays through the clip."
     else:
         # a reference picture or a video with a subject is almost always a person: said unless the fields say otherwise
-        shot += quiet({"people": True if fields.get("people") is None and people else fields.get("people")}, scene, fields.get("action", ""))
+        shot = long_prompt.place_quiet(shot, quiet({"people": True if fields.get("people") is None and people else fields.get("people")}, scene, fields.get("action", "")).strip())
     if (fields.get("avoid") or "").strip():
         shot += " " + fields["avoid"].strip()
     sound = (fields.get("soundscape") or ("The sound of " + " and ".join(tracks) + ", reused." if tracks
@@ -1089,7 +1090,7 @@ def compose(fields: dict, first_frame: bool, last_frame: bool = False, seconds: 
         shot += (" " + " ".join(spoken) + " Mouth movements follow the words. After the last word the speaker stops"
                  " talking, closes the mouth and stays silent until the end of the clip.")
     else:
-        shot += quiet(fields, fields.get("scene", ""), fields.get("action", ""))
+        shot = long_prompt.place_quiet(shot, quiet(fields, fields.get("scene", ""), fields.get("action", "")).strip())
     sound = (fields.get("soundscape") or "Natural ambient sound for the scene.").strip()
     if not said_quiet(sound):
         sound += " " + QUIET_AFTER if spoken else " " + QUIET_SOUND
@@ -2312,22 +2313,33 @@ def long_take(job: dict) -> bool:
     params = job["params"]
     total = int(params["total_seconds"])
     pieces = plan(total, int(params.get("segment_seconds", LONGEST)))
-    beats = [line.strip() for line in params.get("beats") or [] if line.strip()]
+    beats = long_prompt.adopt_beats(params)
+    prompts = long_prompt.parts(params.get("prompt") or "", beats, len(pieces), pieces)
+    # where each part opens: chained on the last frame of the part before (the default), or fresh for a cut
+    starts = long_prompt.part_starts(params, prompts, long_prompt.segment_bodies(params.get("prompt") or ""))
+    params["part_starts"] = starts  # recorded on the job, so the queue shows how each part opened
     final = clip_target(job["id"], params)  # the long video and its parts share the take's own folder
     folder = final.parent
     folder.mkdir(parents=True, exist_ok=True)
-    image, clips = params.get("image"), []
+    opening_image = params.get("image")  # a first-frame picture for the first part only
+    chained_parts: list[bool] = []
+    clips = []
     for index, seconds in enumerate(pieces):
-        prompt = params["prompt"]
-        if beats:  # one line per piece says what happens in it; the last line holds for the rest
-            beat = f"In this part of the video: {beats[min(index, len(beats) - 1)].rstrip('.')}."
-            prompt = prompt.replace("[Shot 1] ", f"[Shot 1] {beat} ", 1) if "[Shot 1] " in prompt else f"{beat} {prompt}"
-        if index:
+        prompt = prompts[index]
+        chained = index > 0 and starts[index]["start"] == long_prompt.START_PREVIOUS
+        chained_parts.append(chained)
+        if index == 0:
+            image = opening_image
+        elif chained:
             still = folder / f"seg{index:03d}_first.jpg"
             last_frame(clips[-1], still)
             image = relative(still)
-        if image and not prompt.startswith("For the target video"):
-            prompt = f"{LEAD}\n\n{prompt}"
+        else:
+            image = None
+        if index:
+            job["log"] += f"part {index + 1}: {'chained' if chained else 'fresh start'} ({starts[index]['why']})\n"
+        if image:
+            prompt = long_prompt.with_picture(prompt, chained=chained, lead=LEAD)
         target = folder / f"seg{index + 1:03d}.mp4"
         piece = {**params, "prompt": prompt, "image": image, "seconds": seconds, "output": relative(target),
                  "seed": int(params.get("seed", 0)) + index}
@@ -2341,7 +2353,7 @@ def long_take(job: dict) -> bool:
     # join: every part after the first repeats the frame it started from, so that frame is dropped (chain.py)
     job["progress"] = {"stage": "joining", "at": len(clips), "of": len(clips)}
     try:
-        chain.join(clips, final, total, FPS, folder, environment({}))
+        chain.join(clips, final, total, FPS, folder, environment({}), drop_first=chained_parts)
     except chain.JoinFailed as error:
         job["log"] += error.log
         raise RuntimeError(str(error)) from None
@@ -3012,6 +3024,7 @@ def queue_job(body: dict) -> dict:
             raise HTTPException(400, f"a long video is over {LONGEST} seconds and at most {max(LONG) // 60} minutes")
         pieces = plan(total, int(params.get("segment_seconds", LONGEST)))
         build("video", {**params, "seconds": pieces[0], "output": None}, "check")
+        long_prompt.adopt_beats(params)  # Segment headings fill an empty beats box, and are recorded on the job
     if kind not in ("export", "edit", "foley") + actions.KINDS + swap.KINDS + finish.KINDS + graphics.KINDS and not (params.get("prompt") or "").strip():
         raise HTTPException(400, "a prompt is needed")
     if kind != "video" and params.get("references"):

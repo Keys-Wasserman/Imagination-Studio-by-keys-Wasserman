@@ -81,7 +81,7 @@ def test_a_long_video_and_its_parts_share_the_takes_folder(monkeypatch, tmp_path
     monkeypatch.setattr(server, "build", build)
     monkeypatch.setattr(server, "run", run)
     monkeypatch.setattr(server, "last_frame", lambda video, image: Path(image).write_bytes(b"jpg"))
-    monkeypatch.setattr(server.chain, "join", lambda clips, final, total, fps, folder, env=None: Path(final).write_bytes(b"mp4"))
+    monkeypatch.setattr(server.chain, "join", lambda clips, final, total, fps, folder, env=None, drop_first=None: Path(final).write_bytes(b"mp4"))
     assert server.long_take(job)
     final = Path(job["outputs"][0])
     assert final.parts[0] == "renders" and final.parent.name.endswith("_1-min-harbour-at-dawn_cccccc") and final.name == final.parent.name + ".mp4"
