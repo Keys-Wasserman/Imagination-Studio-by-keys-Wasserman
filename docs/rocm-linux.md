@@ -1,6 +1,6 @@
 # Imagination Studio on an AMD GPU (ROCm, Linux)
 
-Pictures, FastH3 video with sound and MiniMax Music 3 songs run on an AMD GPU through ROCm. This page records one tested machine, the
+Pictures, FastH3 video with sound, MiniMax Music 3 songs and Fish Audio Drama 3 voices run on an AMD GPU through ROCm. This page records one tested machine, the
 install steps that worked on it, what is different from the CUDA build, and measured times. It is a port in progress:
 read [What is not supported](#what-is-not-supported) before you start.
 
@@ -9,8 +9,8 @@ read [What is not supported](#what-is-not-supported) before you start.
 | | |
 |---|---|
 | APU | AMD Ryzen AI Max+ 395 with Radeon 8060S (Strix Halo, `gfx1151`), unified memory |
-| Memory | 128 GB shared; the kernel's GPU-visible pool (GTT) was set to 96 GiB with `amdgpu.gttsize=98304` |
-| OS | Arch Linux, kernel 7.2, ROCm 7.2.4 in `/opt/rocm` |
+| Memory | 128 GB shared (the OS sees 121 GiB). Dedicated VRAM carve-out 4 GiB (`mem_info_vram_total`); the GPU-visible pool (GTT) set to 96 GiB with the kernel parameters below |
+| OS | Arch Linux (Omarchy), kernel 7.2.15, ROCm 7.2.4 in `/opt/rocm` |
 | Python and torch | Python 3.12, PyTorch 2.14.1 and torchvision 0.29.1 from PyTorch's ROCm 7.2 wheels |
 | ComfyUI | the commit the CUDA installer pins, `b9b290e4` |
 
@@ -30,6 +30,9 @@ DGX Spark; a discrete AMD card with its own VRAM has not been tried.
   tab and `POST /api/music/takes`. With no TensorFold CUDA binary the Studio already falls back to ComfyUI's own
   MiniMax Music 3 nodes, and those run on ROCm unchanged. About 9 seconds of work per second of song, tested on songs
   up to 45 seconds. See [Music](#music).
+- Fish Audio Drama 3 voices (the Voice tab, `POST /api/jobs` with `"kind": "voice"`) through the PyTorch engine in
+  #312. A 42-word narration line of about 22 to 26 s took 33 to 69 s, and the Studio's Whisper check heard 42 of 42
+  words on all four takes. See [Voice](#voice).
 
 ## What is not supported
 
@@ -42,11 +45,13 @@ DGX Spark; a discrete AMD card with its own VRAM has not been tried.
   now switches to `--use-pytorch-cross-attention` when the venv's torch is a ROCm build.
 - `oneshot-setup.sh` on Linux installs the CUDA 13 build of PyTorch and builds the CUDA engines. Do not run it on an AMD
   machine; use the steps below.
-- Not tried on ROCm: reference-picture video (`--ref2va`), LoRAs, the video upsampler, SAM, voice, the Nemotron Bolt
+- Not tried on ROCm: reference-picture video (`--ref2va`), LoRAs, the video upsampler, SAM, the Nemotron Bolt
   brain, the YuE2 song engine, and sound effects and Foley. Music was tested only up to 45 seconds (the app allows 300),
-  and not through the Music tab's page in a browser, only through its API.
-- Cosmetic: the Music tab names its route "ComfyUI · DGX Spark (CUDA)" and the job log prints `"engine": "cuda"` on
-  an AMD machine. The songs and timings are real; only the text is wrong. A separate small change fixes the tab's label.
+  and not through the Music tab's page in a browser, only through its API. Long videos (several clips chained from
+  Segment blocks) were not run on ROCm.
+- Cosmetic: without #310 and #316 the Music tab names its route "ComfyUI · DGX Spark (CUDA)" and the job log prints
+  `"engine": "cuda"` on an AMD machine. The songs and timings are real; only the text is wrong. #310 fixes the tab's
+  label and #316 the job log's engine name.
 
 ## Install
 
@@ -97,6 +102,15 @@ HF="$PREFIX/venv/bin/hf"
   vae/minimax_music3_dav.safetensors --local-dir MiniMax-Music3-Comfy              # music, 22 GB
 ```
 
+Kernel parameters. A FastH3 clip maps about 70 to 80 GB at once, more than the default GTT pool. The tested machine
+boots with these on the kernel command line (both are 96 GiB; changing them needs root and a reboot):
+
+```text
+amdgpu.gttsize=98304 ttm.pages_limit=25165824
+```
+
+Check after boot: `cat /sys/class/drm/card*/device/mem_info_gtt_total` prints `103079215104`.
+
 5. Run the Studio from the clone. A user service keeps it up (`systemctl --user enable --now imagination-studio`);
    `bash spark/comfy.sh stop` frees the models' memory after rendering.
 
@@ -144,6 +158,44 @@ For scale, PyTorch measured on this GPU: bf16 matrix multiply 25 to 28 TFLOPS, f
 at 864x480 and 124 frames is about 21 s of matrix multiplication plus about 11 s of attention at those rates, which is
 close to the measured 36 s: the step is limited by the GPU's compute.
 
+### A production run: a 60-second trailer
+
+On 4 December 2026 the same 15-shot trailer (16 clips) was made on this machine and on a DGX Spark from the same
+Slate sheet, prompts and seeds: 41 video jobs here, all done on the first submit, every job log showing
+`engine: rocm` and `sparse attention 0.8`. FastH3 on ComfyUI's blocks, times are the Studio's `gpu_s`:
+
+| Clip | Frames | Jobs | ROCm, median (range) |
+|---|---|---|---|
+| Draft 1120x480, 4 passes | 90 | 13 | 202 s (187 to 251) |
+| Draft 1120x480, 4 passes | 124 | 6 | 275 s (270 to 284) |
+| Draft 1120x480, 4 passes, starting picture | 158 | 2 | 426 s |
+| Keeper 1536x672, 8 passes | 73 | 4 | 544 s (538 to 546) |
+| Keeper 1536x672, 8 passes | 90 | 11 | 698 s (662 to 891; 839 to 891 with a starting picture) |
+| Keeper 1536x672, 8 passes | 124 | 4 | 1,040 s (1,006 to 1,043) |
+| Keeper 1536x672, 8 passes, starting picture | 158 | 1 | 1,583 s |
+
+The 16 keepers took 13,135 s here and 2,844 s on the Spark (4.6x); the 15 first drafts 3,612 s and 878 s (4.1x). The
+Spark ran the TensorFold H3 engine, so this is the whole-platform difference, not the same code path on two GPUs. A job
+held 71 to 80 GB of GTT and MemAvailable stayed at 24.7 GB or more.
+
+**The same seed is not the same picture across CUDA and ROCm.** The same prompt and seed give a matching composition
+on both, but not identical detail: one shot (seed 503) had an extra figure in a wagon's opening here and not on the
+Spark. A seed approved on one machine has to be checked on the other.
+
+## Voice
+
+Fish Audio Drama 3 (`fishaudio/drama-3`, about 39 GB) through #312's PyTorch engine, one continuous 42-word narration
+with ellipses and pause tags, temperature 1.0, top_p 0.9, top_k 30:
+
+| Take | Audio | Time | Whisper check |
+|---|---|---|---|
+| Seed 11 (first after a start) | 22.2 s | 68 s | 42 of 42 words |
+| Seed 41 | 21.8 s | 33 s | 42 of 42 words |
+| Seed 83 | 24.3 s | 37 s | 42 of 42 words |
+| Seed 11, delivery tags | 26.3 s | 69 s | 42 of 42 words |
+
+Voice is not slower than on the Spark (138 s against 156 s for the first three). A take held about 39 to 46 GB of GTT.
+
 ## Pictures
 
 Qwen-Image 2.1 Turbo through the queue (`POST /api/jobs`, `"kind": "scout"`, `"image_model": "qwen"`), 1344x768, 8 steps:
@@ -168,6 +220,7 @@ built (`music.choose`), so there is no setting to change.
 | Lyrics with `[Verse]` and `[Chorus]` tags, asked for up to 45 s (the model ended it) | 43.8 s | 410.6 s | 9.4 | text encoder's autoregressive pass 216.5 s, DiT 173.5 s (5.8 s a step), decode 8.2 s, load 3.3 s |
 | Instrumental, 20 s | 20.0 s | 180.5 s | 9.0 | autoregressive pass 98.4 s, DiT 77.5 s, decode 3.8 s |
 | Short sung line, 12 s, after restarting the Studio | 12.0 s | 106.5 s | 8.9 | |
+| Score, 40 s, seed 7 (two parts of the trailer above) | 40.0 s each | 380 s and 377 s | 9.5 | the Spark: 84 s and 83 s |
 
 The Studio's own figure for a DGX Spark on the same route is 4.4 seconds of work per second of song (its README), so
 this APU is about 2.1 times slower there; that is the Studio's measurement, not a Spark run of ours. The GPU-visible
@@ -186,9 +239,19 @@ is close to the 30.6 GB seen here.
 
 ## Memory and temperature
 
-A FastH3 clip held about 70 to 77 GB of GPU-visible memory (the 42 GB transformer, the 26 GB text encoder and
-activations). Keep the GTT pool above that. The Studio's memory guard works as on a Spark (`docs/memory-guard.md`);
-`POST /api/memory/release` unloaded everything and returned about 105 GB free after the runs above.
+A FastH3 clip held about 70 to 80 GB of GPU-visible memory (the 42 GB transformer, the 26 GB text encoder and
+activations). Keep the GTT pool above that. The Studio's memory guard works as on a Spark (`docs/memory-guard.md`): it
+stops ComfyUI under one tenth of the machine (12,440 MB here). `POST /api/memory/release` or `bash spark/comfy.sh stop`
+gives the memory back after rendering. A video job that follows a cancelled music job in the same ComfyUI server
+starts with the music models still loaded (in the trailer run the lowest MemAvailable, 18 GiB, came at the end of such a
+clip, and the guard released ComfyUI at 15 GB); restart ComfyUI between a song and a clip if memory is tight.
+
+Temperature sets the pace on this APU, not memory. In the trailer run, video keepers held the GPU edge sensor at 79 to
+84 °C; MiniMax Music 3 sits at 83 to 84 °C from about two minutes in and touches 85 to 86 °C. The APU's Tctl reached
+95 °C in a few 2-second samples. An outside rule that cancels a job at an edge of 85 °C cancelled music four times
+(about 450 s of work lost); a 40 s song finished when it started with the edge under 60 °C and Tctl under 75 °C. The
+Studio's own wait before a job reads the hottest ACPI zone (`acpitz`, which follows Tctl within a degree or two here),
+not the GPU's edge sensor.
 
 ## Follow-ups
 
@@ -197,3 +260,4 @@ activations). Keep the GTT pool above that. The Studio's memory guard works as o
   twice the speed of the Vulkan engine's, so a port needs kernels better than those to pay off.
 - Profile the attention step and try AMD's experimental attention options.
 - Music: profile the autoregressive pass (about half of a song's time), and try longer songs.
+- Temperature: pace music and long jobs on the GPU's own sensor (`amdgpu` edge) as well as `acpitz`.
