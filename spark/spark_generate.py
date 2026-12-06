@@ -120,6 +120,10 @@ FASTH3 = {"bf16": "fastvideo_fasth3_8step_v2_pruned_bf16.safetensors",
 REF2VA = {"bf16": "minimax_h3_ref2va_pruned_bf16.safetensors",
           "int8": "minimax_h3_ref2va_pruned_int8_convrot.safetensors"}
 REF2VA_TURBO = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
+# CodecOPSD (Kiteretsu77/CodecOPSD, its ComfyUI node pack; HikariDawn/CodecOPSD-H3-Ref2VA for the LoRA): the Turbo
+# adapter with CodecOPSD's LoRA and its pruned reference encoding. It saves time with reference videos only.
+REF2VA_CODEC = "codecopsd_minimax_h3_ref2va.safetensors"
+CODEC_ENCODE, CODEC_LORA = "CodecOPSDRef2VAEncode", "CodecOPSDLoRA"
 # MiniMax H3's own first-and-last-frame transformer (not FastH3): an optional part of the install, for LoRAs that were
 # trained on it and for clips that should run on the undistilled model (--base h3)
 H3_FL2VA = "minimax_h3_fl2va_pruned_bf16.safetensors"
@@ -512,6 +516,15 @@ def fetch(item: dict, target: Path) -> None:
         target.write_bytes(reply.read())
 
 
+def node_loaded(name: str) -> bool:
+    """Whether ComfyUI lists a node class (an add-on in custom_nodes is read when the server starts)."""
+
+    try:
+        return bool(call(f"/object_info/{name}"))
+    except OSError:  # a server that does not know the class answers 404, or nothing
+        return False
+
+
 def installed(kind: str, name: str) -> bool:
     """Whether ComfyUI lists a model file (it reads its folders again on every call)."""
 
@@ -727,20 +740,27 @@ def reference(args) -> None:
         # engine keeps its int8 weights): measured, a reference render that followed one ran with 14 GB free
         # instead of 38. A server with nothing loaded is the safe start; it costs the load again.
         fresh_server("a reference render starts from a server with nothing loaded")
-    fits_or_exit(args, bool(loras) or args.ref_mode == "turbo", True, pictures=len(pictures),
+    fits_or_exit(args, bool(loras) or args.ref_mode != "full", True, pictures=len(pictures),
                  reference_frames=sum(min(args.frames, int(round((probe["seconds"] or 0) * FPS))) for _, probe in probes))
     ensure_server("ref2va")
-    mode = args.ref_mode
+    mode, codec = args.ref_mode, args.ref_mode == "codec"
     # a LoRA (the Turbo adapter, or one from the hub) is merged at run time, which needs the bf16 file: merged into
     # the 8-bit file's rotated weights it corrupts the clip without an error
-    name = REF2VA["bf16"] if mode == "turbo" or loras or not installed("unet", REF2VA["int8"]) else REF2VA["int8"]
-    missing = [f for kind, f in (("unet", name),) + ((("lora", REF2VA_TURBO),) if mode == "turbo" else ()) if not installed(kind, f)]
+    name = REF2VA["bf16"] if mode != "full" or loras or not installed("unet", REF2VA["int8"]) else REF2VA["int8"]
+    missing = [f for kind, f in (("unet", name),) + ((("lora", REF2VA_TURBO),) if mode != "full" else ())
+               + ((("lora", REF2VA_CODEC),) if codec else ()) if not installed(kind, f)]
     if missing:
         sys.exit(f"not installed: {', '.join(missing)} (bash oneshot-setup-spark.sh --ref2va)")
+    if codec:
+        if not node_loaded(CODEC_ENCODE):
+            sys.exit(f"ComfyUI does not list {CODEC_ENCODE}: install the CodecOPSD node pack in ComfyUI's custom_nodes "
+                     "folder, then `bash spark/comfy.sh stop` so the next render starts a server that loads it")
+        if not videos:
+            print("[tensorfold] CodecOPSD prunes reference video tokens: with pictures alone it is no faster", flush=True)
     # the bf16 and the 8-bit transformer never stay loaded together
     ensure_server("ref2va-" + name + ("+lora" if loras else ""))
-    steps = args.steps if args.steps is not None else (4 if mode == "turbo" else 20)
-    if mode == "turbo" and steps != 4:
+    steps = args.steps if args.steps is not None else (20 if mode == "full" else 4)
+    if mode != "full" and steps != 4:
         print(f"[tensorfold] the Ref2VA Turbo adapter was trained for 4 passes; running {steps} as asked", flush=True)
     prompt = prompt_of(args)
     if not args.ref_plain and not any(tag in prompt for tag in ("<Picture", "<Video")):
@@ -757,13 +777,16 @@ def reference(args) -> None:
                          "height": args.height, "length": args.frames, "ref_image_size": args.ref_size}},
         "8": {"class_type": "RandomNoise", "inputs": {"noise_seed": args.seed}},
         # the adapter was trained on plain Euler steps; the 20-step model on the multistep sampler ComfyUI ships it with
-        "9": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler" if mode == "turbo" else "res_multistep"}},
+        "9": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler" if mode != "full" else "res_multistep"}},
         "13": {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["4", 0]}},
         "14": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["12", 0], "vae": ["5", 0]}},
         "15": {"class_type": "CreateVideo", "inputs": {"images": ["13", 0], "audio": ["14", 0], "fps": 24}},
         "16": {"class_type": "SaveVideo", "inputs": {"video": ["15", 0], "filename_prefix": f"studio/ref_{uuid.uuid4().hex[:8]}",
                                                      "format": "auto", "codec": "auto"}},
     }
+    if codec:  # the same references and sizes, read into fewer tokens
+        w["6"] = {"class_type": CODEC_ENCODE, "inputs": {**w["6"]["inputs"], "codec_pruning": "default", "drop_rate": 66,
+                                                          "vlm_drop": True}}
     for i, picture in enumerate(pictures):
         w[str(30 + i)] = {"class_type": "LoadImage", "inputs": {"image": upload(picture)}}
         w["6"]["inputs"][f"ref_images.ref_image_{i}"] = [str(30 + i), 0]
@@ -788,9 +811,12 @@ def reference(args) -> None:
             sound = prepared_sound(path, seconds, Path(scratch))
             w[str(70 + i)] = {"class_type": "LoadAudio", "inputs": {"audio": upload(str(sound))}}
             w["6"]["inputs"][f"ref_audios.ref_audio_{i}"] = [str(70 + i), 0]
-    if mode == "turbo":
+    if mode != "full":
         w["2"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": model, "lora_name": REF2VA_TURBO, "strength_model": 1.0}}
         model = ["2", 0]
+    if codec:
+        w["90"] = {"class_type": CODEC_LORA, "inputs": {"model": model, "lora_name": REF2VA_CODEC, "strength": 1.0}}
+        model = ["90", 0]
     for index, (lora, strength) in enumerate(loras):
         if not installed("lora", lora):
             sys.exit(f"ComfyUI does not list the LoRA {lora}")
@@ -811,7 +837,7 @@ def reference(args) -> None:
                           "latent_image": ["6", 1]}}
     save_sound(w, ["14", 0], w["16"]["inputs"]["filename_prefix"] + "_sound")
     cropped = crop_frames(w, args.crop, args.width, args.height) if args.crop else True
-    kind = "Ref2VA with the Turbo adapter" if mode == "turbo" else "Ref2VA"
+    kind = "Ref2VA with the Turbo adapter and CodecOPSD" if codec else "Ref2VA with the Turbo adapter" if mode == "turbo" else "Ref2VA"
     count = (f"{len(pictures)} reference picture(s)" + (f", {len(videos)} video(s)" if videos else "")
              + (f", {len(audios)} audio clip(s)" if audios else "") + (", the videos' own sound" if videos and args.ref_video_sound else ""))
     print(f"[tensorfold] engine: cuda (ComfyUI, MiniMax H3 {kind}, {name.split('pruned_')[1].split('.')[0]}), "
@@ -1485,8 +1511,9 @@ def main() -> None:
                    help="a reference video is brought down to the clip's pixel area. The model's own 768-pixel canvas "
                         "(REF_VIDEO_SIZE=full on the Mac) is several times the rows and the memory and is not offered "
                         "on a Spark")
-    v.add_argument("--ref-mode", choices=("turbo", "full"), default="full",
-                   help="full: 20 steps; turbo: the bf16 model with LightX2V's 4-pass adapter")
+    v.add_argument("--ref-mode", choices=("codec", "turbo", "full"), default="full",
+                   help="full: 20 steps; turbo: the bf16 model with LightX2V's 4-pass adapter; codec: turbo with "
+                        "CodecOPSD's LoRA and its pruned reference encoding (faster with reference videos)")
     v.add_argument("--ref-size", choices=("match", "max"), default="match",
                    help="match: references scaled down to the clip's pixel area (what the adapter was trained with); "
                         "max: up to 2048 pixels on the short edge, several times slower")

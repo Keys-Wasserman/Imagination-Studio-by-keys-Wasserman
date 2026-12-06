@@ -370,6 +370,9 @@ only; the reference-detail branch in the same file is not ported. (MiniMax H3 Co
   the adapter behind every fast video number in this pack.
 - **LightX2V** (ModelTC) — the **Ref2VA Turbo** 4-step adapter from the same repository (Apache-2.0), behind
   `REF_TURBO=1` for reference pictures.
+- **Kiteretsu77** — **CodecOPSD** (the ComfyUI node pack and its codec): `REF_CODEC=1` on a DGX Spark reads the
+  reference videos of a Ref2VA Turbo clip into fewer tokens. The Ref2VA LoRA it needs is from
+  **HikariDawn** (`CodecOPSD-H3-Ref2VA`); both are installed by hand, not by the setup.
 - **larryvrh** — `MiniMax-H3-Turbo-Lora`, the adapter lineage minimax-h3-mlx's loader was written for.
 - **Ash Hart** and the TensorFold contributors — the **TensorFold 1.0 native runtime** (Zig driving Metal, Apache-2.0)
   that the FastH3 text-to-video passes run on since 2.0: its Metal bindings, checkpoint readers and build. The H3

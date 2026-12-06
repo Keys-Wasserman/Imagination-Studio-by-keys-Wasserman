@@ -9,6 +9,8 @@
 # REF_IMAGES (one to nine pictures, separated by spaces; one per line when a path has spaces) renders with MiniMax H3
 # Ref2VA (`oneshot-setup-spark.sh --ref2va`), which holds a face or a subject through the clip: 20 steps by default,
 # REF_TURBO=1 for LightX2V's 4-pass Ref2VA adapter (107 s against 321 s for 5 s at 864x480). REF_SIZE=match|max.
+# REF_CODEC=1 (with REF_TURBO=1) adds CodecOPSD to it: its LoRA and its pruned reference encoding, faster with
+# REF_VIDEOS (the node pack in ComfyUI's custom_nodes and the LoRA in its loras folder, installed by hand).
 # STEPS=N sets the passes of a reference clip by hand, with or without REF_TURBO=1.
 # REF_VIDEOS (one to three clips, each 2 to 15 s, 15 s in all: <Video 1>, ...) and REF_AUDIOS (one to three sound clips,
 # same lengths, only beside a picture or a video: <Audio 1>, ...) go to the same model through ComfyUI's node. A video
@@ -72,10 +74,14 @@ if [ "$REF_COUNT" -gt 0 ]; then
     case "$STEPS" in *[!0-9]*|0) echo "STEPS must be a positive number of passes, got $STEPS" >&2; exit 2;; esac
     ARGS+=(--steps "$STEPS")
   fi
-  if [ "${REF_TURBO:-0}" = 1 ]; then ARGS+=(--ref-mode turbo); PASSES="${STEPS:-4}"; else ARGS+=(--ref-mode full); PASSES="${STEPS:-20}"; fi
+  if [ "${REF_CODEC:-0}" = 1 ]; then
+    [ "${REF_TURBO:-0}" = 1 ] || { echo "REF_CODEC runs on the Ref2VA Turbo adapter: set REF_TURBO=1 too" >&2; exit 2; }
+    ARGS+=(--ref-mode codec); PASSES="${STEPS:-4}"; EXTRA=" with the Turbo adapter and CodecOPSD"
+  elif [ "${REF_TURBO:-0}" = 1 ]; then ARGS+=(--ref-mode turbo); PASSES="${STEPS:-4}"; EXTRA=" with the Ref2VA Turbo adapter"
+  else ARGS+=(--ref-mode full); PASSES="${STEPS:-20}"; EXTRA=""; fi
   [ -z "${REF_SIZE:-}" ] || ARGS+=(--ref-size "$REF_SIZE")
-  echo "[tensorfold] reference to video: $PASSES passes$([ "${REF_TURBO:-0}" != 1 ] || echo " with the Ref2VA Turbo adapter"), ${#REFS[@]} picture(s), ${#REF_CLIPS[@]} video(s), ${#REF_SOUNDS[@]} audio clip(s)"
-  KIND="MiniMax H3 Ref2VA, ${#REFS[@]} picture(s), ${#REF_CLIPS[@]} video(s), ${#REF_SOUNDS[@]} audio clip(s), $PASSES passes"
+  echo "[tensorfold] reference to video: $PASSES passes$EXTRA, ${#REFS[@]} picture(s), ${#REF_CLIPS[@]} video(s), ${#REF_SOUNDS[@]} audio clip(s)"
+  KIND="MiniMax H3 Ref2VA, ${#REFS[@]} picture(s), ${#REF_CLIPS[@]} video(s), ${#REF_SOUNDS[@]} audio clip(s), $PASSES passes$EXTRA"
 else
   if [ "${SPARK_BASE:-fasth3}" = h3 ]; then ARGS+=(--base h3 --steps "${STEPS:-25}"); KIND="MiniMax H3 ${STEPS:-25} passes"
   else ARGS+=(--steps "${STEPS:-8}"); KIND="FastH3 ${STEPS:-8} passes"; fi

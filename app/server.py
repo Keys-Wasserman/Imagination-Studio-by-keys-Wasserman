@@ -1346,6 +1346,15 @@ def ref2va_turbo_ready() -> bool:
                 and (SPARK_REF2VA / "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors").is_file())
     return ref2va_ready() and (ZIG_ENGINE.parent / "adapters" / REF2VA_ADAPTER).is_file()
 
+REF2VA_CODEC = "codecopsd_minimax_h3_ref2va.safetensors"  # HikariDawn/CodecOPSD-H3-Ref2VA
+
+def ref2va_codec_ready() -> bool:
+    """CodecOPSD on a Spark: its node pack in ComfyUI's custom_nodes and its LoRA beside the Turbo adapter."""
+
+    prefix = Path(os.environ.get("PREFIX", Path.home() / ".local/opt/tensorfold-studio"))
+    return (SPARK and (prefix / "ComfyUI" / "custom_nodes" / "ComfyUI-CodecOPSD").is_dir()
+            and (SPARK_REF2VA / "loras" / REF2VA_CODEC).is_file())
+
 
 def media_seconds(path: str) -> tuple[float | None, bool | None]:
     """(length in seconds, whether it has sound) of a media file, or (None, None) without ffprobe: the renderer
@@ -1391,6 +1400,10 @@ def references(params: dict) -> dict:
         raise HTTPException(400, "MiniMax H3 Ref2VA is not installed here (oneshot-setup.sh --ref2va adds it)")
     if params.get("ref_turbo") and not ref2va_turbo_ready():
         raise HTTPException(400, "the Ref2VA Turbo adapter is not installed here (oneshot-setup.sh --ref2va adds it)")
+    if params.get("ref_codec") and not ref2va_codec_ready():
+        raise HTTPException(400, "CodecOPSD is not installed here (a DGX Spark with the CodecOPSD node pack and its Ref2VA LoRA)")
+    if params.get("ref_codec") and not params.get("ref_turbo"):
+        raise HTTPException(400, "ref_codec runs on the Ref2VA Turbo adapter: set ref_turbo too")
     missing = [path for path in pictures + videos + audios if not Path(path).is_file()]
     if missing:
         raise HTTPException(400, f"no reference file at {relative(Path(missing[0]))}")
@@ -1929,6 +1942,8 @@ def build(kind: str, params: dict, job_id: str, room: bool = True) -> tuple[list
                 env["REF_VIDEO_SOUND"] = "1"
             if params.get("ref_turbo"):
                 env["REF_TURBO"] = "1"
+            if params.get("ref_codec"):  # the Turbo adapter with CodecOPSD's pruned reference encoding
+                env["REF_CODEC"] = "1"
         env.update(passes(chosen, SPARK or (fast_h3 and not pictures)))  # Ref2VA runs on MiniMax H3
         fits = memory_of(params, env, frames, bool(styles), pictures) if room else {"fits": True}
         if not fits["fits"]:
