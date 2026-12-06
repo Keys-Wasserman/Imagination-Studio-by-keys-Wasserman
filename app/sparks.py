@@ -408,6 +408,8 @@ def capable(kind: str, params: dict, info: dict | None, spark: bool = True) -> s
             return "MiniMax H3 Ref2VA (reference to video) is not installed there"
         if params.get("ref_turbo") and not info.get("ref2va_turbo"):
             return "the Ref2VA Turbo adapter is not installed there"
+        if params.get("ref_codec") and not info.get("ref2va_codec"):
+            return "CodecOPSD is not installed there"
         if media and not info.get("ffmpeg"):
             return "reference videos and audio need ffmpeg, which is not installed there"
     elif info.get("qualities") is not None and params.get("quality") and params["quality"] not in info["qualities"]:
@@ -1857,5 +1859,7 @@ def about(home: Path, code: dict, state: dict, loras: list, active: int, memory:
             "guard": bool(memory), "code": code, "active": active, "memory": memory, "disk_gb": disk,
             "fasth3": any((models / "FastH3-Comfy/diffusion_models").glob("*fasth3*")),
             "image": any((models / "Qwen-Image-2.1-Comfy/diffusion_models").glob("qwen_image_2.1*.safetensors")),
-            "ref2va": state["ref2va"], "ref2va_turbo": state["ref2va_turbo"], "ffmpeg": state["ffmpeg"],
+            "ref2va": state["ref2va"], "ref2va_turbo": state["ref2va_turbo"],
+            "ref2va_codec": state.get("ref2va_codec"),  # absent from an app older than the field
+            "ffmpeg": state["ffmpeg"],
             "loras": loras, "text_encoders": state["text_encoders"], "status": status, **(renders or {})}

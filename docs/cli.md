@@ -210,6 +210,39 @@ REF_TURBO=1 REF_IMAGES="face.jpg" bash scripts/video.sh "Use <Picture 1> as the 
   start works there too (101 s). The passes run on ComfyUI's own blocks, not on TensorFold's CUDA engine. Free memory
   fell to 7 GB of 128 during these renders, with a browser and the app open: close what you can first. One picture
   was tested there, not several.
+- **CodecOPSD on a DGX Spark** (optional, by hand): `REF_CODEC=1` with `REF_TURBO=1` runs the same 4-pass reference
+  clip with Kiteretsu77's CodecOPSD node pack and HikariDawn's Ref2VA LoRA for it. It reads the reference videos into
+  fewer tokens. Measured on one Spark (ComfyUI 0.42.0), 5 s at 864x480, 124 frames, one portrait and one 5 s
+  reference video, one run each: `REF_TURBO=1` 200.5 s, with `REF_CODEC=1` 150.3 s (sampling 134 s against 90 s); the
+  CodecOPSD render repeated twice later took 150.2 s and 153.7 s.
+  With pictures alone the pack's own test on an RTX 5090 showed no gain (23.6 s against 21.6 s); this code was not
+  measured with pictures alone. `REF_SIZE` is not read in this mode: its node sizes the references as its LoRA was
+  trained. Free memory fell to 8.8 GB of 121 GB in a render with it, started from a stopped ComfyUI (available
+  memory fell by 77 GB, against the about 76 GB the app estimated for it). Measured with the node pack at its release
+  `v0.1.1`; its `main` branch was not tested. Licenses: CodecOPSD's code is free for research and needs its author's
+  license for commercial use; the LoRA carries the MiniMax H3 Community License.
+
+  ```bash
+  PREFIX="${PREFIX:-$HOME/.local/opt/tensorfold-studio}"
+  MODELS="${SPARK_MODELS:-$HOME/spark-studio-models}/MiniMax-H3-Comfy"   # where --ref2va put the Turbo adapter
+  rm -rf /tmp/CodecOPSD && git clone --depth 1 --branch v0.1.1 https://github.com/Kiteretsu77/CodecOPSD.git /tmp/CodecOPSD
+  rm -rf "$PREFIX/ComfyUI/custom_nodes/ComfyUI-CodecOPSD" && cp -r /tmp/CodecOPSD/comfyui "$PREFIX/ComfyUI/custom_nodes/ComfyUI-CodecOPSD"
+  (cd "$PREFIX/ComfyUI/custom_nodes/ComfyUI-CodecOPSD" && "$PREFIX/venv/bin/python" -m pip install -r requirements.txt)
+  mkdir -p "$MODELS/loras"
+  curl -fL -o "$MODELS/loras/codecopsd_minimax_h3_ref2va.safetensors" \
+    https://huggingface.co/HikariDawn/CodecOPSD-H3-Ref2VA/resolve/main/codecopsd_minimax_h3_ref2va.safetensors
+  bash spark/comfy.sh stop   # a running ComfyUI does not see a new node pack: the next render starts a new one
+  REF_TURBO=1 REF_CODEC=1 REF_IMAGES="face.jpg" REF_VIDEOS="move.mp4" \
+    bash scripts/video.sh "Use <Picture 1> as the person, moving as in <Video 1>." out.mp4
+  ```
+
+  On a Spark the Studio's venv is the Python that runs ComfyUI, so its `pip` is the one to use. Do not pip-install
+  the CodecOPSD repository itself: it pins its own PyTorch. The pack needs ComfyUI 0.37 or newer; the LoRA is 2.6 GB.
+  The block can be run again to update the pack: the `cp -r` line replaces what was there.
+  After the restart the ComfyUI log has `[CodecOPSD] codec pruning ready`. The render stops, and says which part is
+  missing, when the pack, its codec reader or the LoRA is not there. The app has no card for it: a job given to
+  `POST /api/jobs` with `"ref_turbo": true` takes `"ref_codec": true` too. As with the Turbo adapter, the machine the app
+  runs on must have all three parts; among several Sparks the job goes only to one that has them.
 - Checked on one fictional portrait: the same face, hair and glasses in the clip, against a different person from the
   same prompt and seed without the reference, and the same identity as h3.c's `--ref-image` gives. The token layout
   matches h3.c's to the last float32 bit. Not checked: sound by ear, lengths over 5 s. Reference videos and

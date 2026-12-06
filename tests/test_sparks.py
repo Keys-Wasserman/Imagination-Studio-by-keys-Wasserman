@@ -263,6 +263,9 @@ def test_what_a_worker_can_render_decides_what_it_is_given():
     assert sparks.capable("video", {"loras": [{"id": "camera-motion"}]}, {**plain, "loras": ["camera-motion"]}) == ""
     assert "Ref2VA" in sparks.capable("video", {"references": ["uploads/face.png"]}, plain)
     assert "Turbo" in sparks.capable("video", {"references": ["uploads/face.png"], "ref_turbo": True}, {**plain, "ref2va": True})
+    codec = {"references": ["uploads/face.png"], "ref_turbo": True, "ref_codec": True}
+    assert "CodecOPSD" in sparks.capable("video", codec, {**plain, "ref2va": True, "ref2va_turbo": True})
+    assert sparks.capable("video", codec, {**plain, "ref2va": True, "ref2va_turbo": True, "ref2va_codec": True}) == ""
     assert "ffmpeg" in sparks.capable("video", {"references": ["uploads/a.png"], "reference_videos": ["uploads/m.mp4"]}, {**plain, "ref2va": True})
     assert "text encoder" in sparks.capable("video", {"text_encoder": "other.safetensors"}, plain)
     assert sparks.capable("video", {"text_encoder": "other.safetensors"}, {**plain, "text_encoders": ["other.safetensors"]}) == ""

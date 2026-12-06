@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import importlib.util
 import json
 import math
 import os
@@ -1349,11 +1350,13 @@ def ref2va_turbo_ready() -> bool:
 REF2VA_CODEC = "codecopsd_minimax_h3_ref2va.safetensors"  # HikariDawn/CodecOPSD-H3-Ref2VA
 
 def ref2va_codec_ready() -> bool:
-    """CodecOPSD on a Spark: its node pack in ComfyUI's custom_nodes and its LoRA beside the Turbo adapter."""
+    """CodecOPSD on a Spark: its node pack in ComfyUI's custom_nodes, its codec reader in the venv that runs ComfyUI
+    (this app's own there: scripts/app.sh, spark/comfy.sh) and its LoRA beside the Turbo adapter."""
 
     prefix = Path(os.environ.get("PREFIX", Path.home() / ".local/opt/tensorfold-studio"))
     return (SPARK and (prefix / "ComfyUI" / "custom_nodes" / "ComfyUI-CodecOPSD").is_dir()
-            and (SPARK_REF2VA / "loras" / REF2VA_CODEC).is_file())
+            and (SPARK_REF2VA / "loras" / REF2VA_CODEC).is_file()
+            and importlib.util.find_spec("codecopsd_codec") is not None)
 
 
 def media_seconds(path: str) -> tuple[float | None, bool | None]:
@@ -1401,7 +1404,9 @@ def references(params: dict) -> dict:
     if params.get("ref_turbo") and not ref2va_turbo_ready():
         raise HTTPException(400, "the Ref2VA Turbo adapter is not installed here (oneshot-setup.sh --ref2va adds it)")
     if params.get("ref_codec") and not ref2va_codec_ready():
-        raise HTTPException(400, "CodecOPSD is not installed here (a DGX Spark with the CodecOPSD node pack and its Ref2VA LoRA)")
+        raise HTTPException(400, "CodecOPSD is not fully installed here: on a DGX Spark it needs its node pack in ComfyUI's "
+                                 "custom_nodes, its codec reader in the Studio's venv and its Ref2VA LoRA beside the Turbo "
+                                 "adapter (docs/cli.md, CodecOPSD)")
     if params.get("ref_codec") and not params.get("ref_turbo"):
         raise HTTPException(400, "ref_codec runs on the Ref2VA Turbo adapter: set ref_turbo too")
     missing = [path for path in pictures + videos + audios if not Path(path).is_file()]
@@ -2664,7 +2669,8 @@ def state() -> dict:
             "home": str(HOME), "pack": str(PACK), "version": (PACK / "VERSION").read_text().strip(),
             "zig": zig_ready() and not local_windows, "turbo": turbo_ready() and not SPARK and not local_windows,
             "x2": not SPARK and not local_windows,
-            "ref2va": ref2va_ready(), "ref2va_turbo": ref2va_turbo_ready(), "reference_limit": REFERENCE_LIMIT,
+            "ref2va": ref2va_ready(), "ref2va_turbo": ref2va_turbo_ready(), "ref2va_codec": ref2va_codec_ready(),
+            "reference_limit": REFERENCE_LIMIT,
             # reference videos and audio: wherever Ref2VA is installed
             "ref_media": ref2va_ready(), "reference_video_limit": REFERENCE_VIDEO_LIMIT,
             "reference_audio_limit": REFERENCE_AUDIO_LIMIT, "reference_total": REFERENCE_TOTAL,
@@ -2702,7 +2708,7 @@ def state() -> dict:
             with lock:
                 out["windows_stills"]["backend"]["busy"] = any(job["status"] in ("queued", "running") for job in jobs.values())
         if selected_mode["enabled"] or windows_cuda.h3_why_not():
-            for key in ("ref2va", "ref2va_turbo", "ref_media", "last_frame", "shot_check"):
+            for key in ("ref2va", "ref2va_turbo", "ref2va_codec", "ref_media", "last_frame", "shot_check"):
                 out[key] = False
             out["text_encoders"] = []
         for key in ("voice", "music"):

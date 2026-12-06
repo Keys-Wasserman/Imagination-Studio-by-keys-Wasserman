@@ -17,6 +17,7 @@ ComfyUI nodes, ComfyUI for the runtime.
 """
 import argparse
 import asyncio
+import importlib.util
 import json
 import math
 import os
@@ -121,7 +122,8 @@ REF2VA = {"bf16": "minimax_h3_ref2va_pruned_bf16.safetensors",
           "int8": "minimax_h3_ref2va_pruned_int8_convrot.safetensors"}
 REF2VA_TURBO = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
 # CodecOPSD (Kiteretsu77/CodecOPSD, its ComfyUI node pack; HikariDawn/CodecOPSD-H3-Ref2VA for the LoRA): the Turbo
-# adapter with CodecOPSD's LoRA and its pruned reference encoding. It saves time with reference videos only.
+# adapter with CodecOPSD's LoRA and its pruned reference encoding: it prunes video tokens, so it was faster only
+# where reference videos were in the clip (the one measurement: docs/cli.md, CodecOPSD).
 REF2VA_CODEC = "codecopsd_minimax_h3_ref2va.safetensors"
 CODEC_ENCODE, CODEC_LORA = "CodecOPSDRef2VAEncode", "CodecOPSDLoRA"
 # MiniMax H3's own first-and-last-frame transformer (not FastH3): an optional part of the install, for LoRAs that were
@@ -750,11 +752,23 @@ def reference(args) -> None:
     missing = [f for kind, f in (("unet", name),) + ((("lora", REF2VA_TURBO),) if mode != "full" else ())
                + ((("lora", REF2VA_CODEC),) if codec else ()) if not installed(kind, f)]
     if missing:
-        sys.exit(f"not installed: {', '.join(missing)} (bash oneshot-setup-spark.sh --ref2va)")
+        # the CodecOPSD LoRA is not the setup's: the docs say where it goes
+        from_setup = "bash oneshot-setup-spark.sh --ref2va"
+        how = {REF2VA_CODEC: "HikariDawn/CodecOPSD-H3-Ref2VA on Hugging Face, into the loras folder beside the Turbo "
+                             "adapter: docs/cli.md, CodecOPSD"}
+        sys.exit("not installed: " + ", ".join(f"{name} ({how.get(name, from_setup)})" for name in missing))
     if codec:
-        if not node_loaded(CODEC_ENCODE):
-            sys.exit(f"ComfyUI does not list {CODEC_ENCODE}: install the CodecOPSD node pack in ComfyUI's custom_nodes "
-                     "folder, then `bash spark/comfy.sh stop` so the next render starts a server that loads it")
+        if args.ref_size == "max":
+            print("[tensorfold] REF_SIZE=max is not read with CodecOPSD: its node sizes the references itself, as its "
+                  "LoRA was trained", flush=True)
+        # this file runs in the venv that runs ComfyUI (video.sh, comfy.sh): the pack needs its codec reader there
+        if importlib.util.find_spec("codecopsd_codec") is None:
+            sys.exit("the CodecOPSD codec reader is not in this Python: in ComfyUI's custom_nodes/ComfyUI-CodecOPSD "
+                     "run the requirements.txt with the venv's python (docs/cli.md, CodecOPSD)")
+        missing_nodes = [node for node in (CODEC_ENCODE, CODEC_LORA) if not node_loaded(node)]
+        if missing_nodes:
+            sys.exit(f"ComfyUI does not list {', '.join(missing_nodes)}: install the CodecOPSD node pack in ComfyUI's "
+                     "custom_nodes folder, then `bash spark/comfy.sh stop` so the next render starts a server that loads it")
         if not videos:
             print("[tensorfold] CodecOPSD prunes reference video tokens: with pictures alone it is no faster", flush=True)
     # the bf16 and the 8-bit transformer never stay loaded together
@@ -784,8 +798,10 @@ def reference(args) -> None:
         "16": {"class_type": "SaveVideo", "inputs": {"video": ["15", 0], "filename_prefix": f"studio/ref_{uuid.uuid4().hex[:8]}",
                                                      "format": "auto", "codec": "auto"}},
     }
-    if codec:  # the same references and sizes, read into fewer tokens
-        w["6"] = {"class_type": CODEC_ENCODE, "inputs": {**w["6"]["inputs"], "codec_pruning": "default", "drop_rate": 66,
+    if codec:  # the same references, read into fewer tokens. The node sizes them itself ("Adjusted (CodecOPSD)", as its
+        # LoRA was trained): it has no ref_image_size input, and ComfyUI refuses a prompt that names an input a node lacks
+        encode = {k: v for k, v in w["6"]["inputs"].items() if k != "ref_image_size"}
+        w["6"] = {"class_type": CODEC_ENCODE, "inputs": {**encode, "codec_pruning": "default", "drop_rate": 66,
                                                           "vlm_drop": True}}
     for i, picture in enumerate(pictures):
         w[str(30 + i)] = {"class_type": "LoadImage", "inputs": {"image": upload(picture)}}
@@ -1513,10 +1529,12 @@ def main() -> None:
                         "on a Spark")
     v.add_argument("--ref-mode", choices=("codec", "turbo", "full"), default="full",
                    help="full: 20 steps; turbo: the bf16 model with LightX2V's 4-pass adapter; codec: turbo with "
-                        "CodecOPSD's LoRA and its pruned reference encoding (faster with reference videos)")
+                        "CodecOPSD's LoRA and its pruned reference encoding (faster with reference videos in the one "
+                        "measurement: docs/cli.md, CodecOPSD)")
     v.add_argument("--ref-size", choices=("match", "max"), default="match",
                    help="match: references scaled down to the clip's pixel area (what the adapter was trained with); "
-                        "max: up to 2048 pixels on the short edge, several times slower")
+                        "max: up to 2048 pixels on the short edge, several times slower; neither is read with --ref-mode codec, "
+                        "whose node sizes the references itself")
     v.add_argument("--first-frame", default="", help="an image the clip starts from")
     v.add_argument("--last-frame", default="", help="an image the clip ends on (with or without --first-frame)")
     v.add_argument("--text-encoder", default=os.environ.get("TEXT_ENCODER") or "regular",

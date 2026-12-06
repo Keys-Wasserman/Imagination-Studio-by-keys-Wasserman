@@ -112,6 +112,13 @@ refuses the jobs that need it when they are queued. The 720p preset is not one o
 finished clip there. Without ffmpeg a clip also keeps ComfyUI's own sound track instead of the limited 256 kb/s one,
 and the render says so.
 
+#### CodecOPSD for reference clips (DGX Spark, by hand)
+
+`--ref2va` installs the Ref2VA transformer and the Turbo adapter. CodecOPSD (`REF_CODEC=1`: a reference clip with
+reference videos, faster where it was measured) is not part of the setup. Its node pack goes in ComfyUI's
+`custom_nodes`, its codec reader into the Studio's venv and its 2.6 GB LoRA beside the Turbo adapter. The commands,
+the measured times and the licenses: `docs/cli.md`, *CodecOPSD on a DGX Spark*.
+
 #### Upgrade an existing install (DGX Spark)
 
 ```bash
