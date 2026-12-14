@@ -1087,13 +1087,22 @@ def spoken(text: str) -> str:
     return " ".join(DIRECTION.sub(" ", SPEAKER.sub(" ", text)).split())
 
 
+# The CJK ranges wordcheck counts a character at a time (Chinese and Japanese write no spaces between words; Korean's
+# syllables are counted the same way): a character is the unit a transcript can be matched by.
+_CJK = "぀-ヿ㐀-䶿一-鿿가-힯豈-﫿"
+_WORD = re.compile(r"[a-z0-9']+|[" + _CJK + r"]")
+
+
 def words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9']+", text.lower().replace("’", "'"))
+    """The words of a text for counting and for hearing it back: Latin words, and each CJK character on its own."""
+
+    return _WORD.findall(text.lower().replace("’", "'"))
 
 
 def expected_seconds(text: str) -> float:
     """Roughly how long the take will be: about 2.2 words a second (measured on Drama 3's own reads: 17 words in
-    8.3 s, 22 in 11.3 s)."""
+    8.3 s, 22 in 11.3 s). CJK characters are counted at the same rate, a conservative estimate for a Chinese or
+    Japanese take."""
 
     return max(1.5, len(words(spoken(text))) / 2.2)
 

@@ -78,6 +78,16 @@ def test_the_word_check_leaves_out_tags_and_directions():
     assert voice.match("one two three four", "one two")["score"] < 100
 
 
+def test_cjk_text_is_counted_a_character_at_a_time():
+    # Chinese and Japanese write no spaces between words: a character is the unit a transcript can be matched by.
+    assert voice.words("你好世界") == ["你", "好", "世", "界"]
+    assert voice.words("こんにちは") == ["こ", "ん", "に", "ち", "は"]
+    assert voice.words("Hello 世界") == ["hello", "世", "界"]
+    got = voice.match("你好世界", "你好世界")
+    assert got["score"] == 100 and got["found"] == 4 and got["words"] == 4
+    assert voice.match("你好世界", "你好")["score"] < 100
+
+
 SERVE = r"""
 import json, os, struct, sys, time, wave
 args = sys.argv[1:]
