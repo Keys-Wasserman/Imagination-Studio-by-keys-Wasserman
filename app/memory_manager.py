@@ -500,12 +500,43 @@ def thermal_zones(root: str = "/sys/class/thermal") -> tuple[float | None, str]:
     return hottest, name
 
 
+def amd_gpu_edge(root: str = "/sys/class/hwmon") -> float | None:
+    """The hottest AMD GPU's edge temperature (°C) from the amdgpu driver's hwmon (``temp1``, labelled "edge"), for a
+    Linux machine with no nvidia-smi (ROCm: a Strix Halo APU or a Radeon card). None when no amdgpu sensor reads; a
+    reading outside 1 to 150 °C is a sensor's nonsense."""
+
+    hottest = None
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return None
+    for entry in entries:
+        base = os.path.join(root, entry)
+        try:
+            with open(os.path.join(base, "name")) as handle:
+                if handle.read().strip() != "amdgpu":
+                    continue
+            label = os.path.join(base, "temp1_label")
+            if os.path.exists(label):
+                with open(label) as handle:
+                    if handle.read().strip() != "edge":
+                        continue
+            with open(os.path.join(base, "temp1_input")) as handle:
+                temp = int(handle.read().strip()) / 1000
+        except (OSError, ValueError):
+            continue
+        if 1 <= temp <= 150 and (hottest is None or temp > hottest):
+            hottest = temp
+    return hottest
+
+
 MAC_STATES = ("nominal", "fair", "serious", "critical")  # NSProcessInfo.thermalState
 
 
 def thermal_reading() -> dict:
     """{"gpu_c", "zone_c", "zone", "reasons", "mac_state", "source"}: an NVIDIA GPU's temperature and clock event
-    reasons from nvidia-smi (the Studio's card, or the paired cards), Linux's hottest thermal zone, and on a Mac the
+    reasons from nvidia-smi (the Studio's card, or the paired cards), or on Linux without it an AMD GPU's edge sensor
+    (amdgpu hwmon: no clock event reasons), Linux's hottest thermal zone, and on a Mac the
     thermal state macOS reports (NSProcessInfo, read with osascript, no sudo: a Mac has no GPU temperature to read
     without it). "source" None: nothing readable, the gate is skipped."""
 
@@ -529,10 +560,15 @@ def thermal_reading() -> dict:
                 break
     except (OSError, subprocess.TimeoutExpired, Exception):  # noqa: BLE001 - no nvidia-smi: no GPU line
         pass
+    amd = False
     if sys.platform.startswith("linux"):
+        if out["gpu_c"] is None:
+            edge = amd_gpu_edge()
+            if edge is not None:
+                out["gpu_c"], amd = edge, True
         out["zone_c"], out["zone"] = thermal_zones()
     if out["gpu_c"] is not None or out["zone_c"] is not None:
-        out["source"] = "nvidia" if out["gpu_c"] is not None else "zones"
+        out["source"] = ("amdgpu" if amd else "nvidia") if out["gpu_c"] is not None else "zones"
     return out
 
 
