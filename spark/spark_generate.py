@@ -1566,7 +1566,8 @@ def main() -> None:
     except Exception as error:  # noqa: BLE001 - the server went away under the render: say why, not a traceback
         if not isinstance(error, (OSError, ConnectionError)) and type(error).__module__.split(".")[0] != "aiohttp":
             raise
-        sys.exit(stopped() or f"ComfyUI stopped answering during the render: {error} (log: {side('log')})")
+        kept = keep_crash_log()
+        sys.exit(stopped() or f"ComfyUI stopped answering during the render: {error} (log: {kept or side('log')})")
     finally:
         mac_release()
 
@@ -1584,6 +1585,42 @@ def mac_release() -> None:
 
 # the workload governor's reasons (workload.reasons): a managed server that ended for one of them was stopped by the limits
 LIMIT_WORDS = ("temperature", "memory pressure", "free memory below", "telemetry")
+
+
+def keep_crash_log(now: float | None = None) -> Path | None:
+    """The server's log when it went away under a render, copied to comfy-crash-<time>.log beside it before the next
+    job's start rotates it: the last STUDIO_COMFY_CRASH_LOGS (10) are kept. A Python fault's first lines (a SIGSEGV's
+    'Fatal Python error' and the innermost frames) go to the job's own log too."""
+
+    log = side("log")
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    kept = log.with_name(f"{log.stem}-crash-{stamp}.log")
+    try:
+        kept.write_text(text)
+    except OSError:
+        return None
+    try:
+        keep = max(1, int(os.environ.get("STUDIO_COMFY_CRASH_LOGS", "10")))
+    except ValueError:
+        keep = 10
+    for old in sorted(log.parent.glob(f"{log.stem}-crash-*.log"))[:-keep]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    lines = text.splitlines()
+    for at, line in enumerate(lines):
+        if "Fatal Python error" in line:
+            frames = [one.strip() for one in lines[at + 1:at + 40] if one.strip().startswith("File ")][:6]
+            print("[tensorfold] the ComfyUI server crashed: " + line.strip(), flush=True)
+            for one in frames:
+                print("[tensorfold]   " + one, flush=True)
+            break
+    return kept
 
 
 def stopped() -> str:
