@@ -748,7 +748,7 @@ def main() -> None:
         for name, _ in loras:
             if not sg.installed("lora", name):
                 sys.exit(f"ComfyUI does not list the LoRA {name}")
-        say(f"engine: cuda ({'TensorFold int8 blocks in ComfyUI, the LoRAs merged into them' if blocks else 'ComfyUI'}, MiniMax H3 Ref2VA "
+        say(f"engine: {sg.ENGINE} ({'TensorFold int8 blocks in ComfyUI, the LoRAs merged into them' if blocks else 'ComfyUI'}, MiniMax H3 Ref2VA "
             f"{(blocks or unet).split('pruned_')[1].split('.')[0]}), the Character Swap and "
             f"8-step Turbo LoRAs at 1, {STEPS} passes of {SAMPLER}, CFG {CFG:g}, {part['width']}x{part['height']}")
         character = sg.upload(args.image)
@@ -768,7 +768,7 @@ def main() -> None:
         stages.next("joining the windows and laying the part's own sound under them")
         assemble([f for f in made if f is not None], part, target, work)
         stages.done()
-        say(json.dumps({"output": str(target), "engine": "cuda", "model": "ref2va-swap", "frames": count, "size": [part["width"], part["height"]],
+        say(json.dumps({"output": str(target), "engine": sg.ENGINE, "model": "ref2va-swap", "frames": count, "size": [part["width"], part["height"]],
                         "windows": len(windows), "anchor": anchored is not None, "seed": args.seed, "weights": unet,
                         "stages": dict(stages.took), "total_s": round(time.time() - started, 1)}))
     finally:
