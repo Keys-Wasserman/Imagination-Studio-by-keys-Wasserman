@@ -653,14 +653,21 @@ def test_a_cuda_part_that_stalls_is_drawn_again_with_the_next_seed_not_played():
         done = wait(client.post("/api/voice/takes", json={"text": "The tower STALL has not chimed in years.", "seed": 8, "asr": False}).json()["id"])
         take, sent = done["voice"], requests_of(folder)[-2:]
         assert [r["seed"] for r in sent] == [8, 9] and "pcm" in sent[0] and "pcm" not in sent[1]
+        kept_aside = take["stalled"][0].pop("rejected")
         assert take["stalled"] == [{"part": 1, "at_s": 2.0, "redraws": 1, "seed": 9, "still": None}]
-        assert "went quiet after 2.0 s" in done["log"] and not list((server.HOME / "voice").glob(f"{done['id']}*.stall*"))
+        assert "went quiet after 2.0 s" in done["log"] and not list((server.HOME / "voice").rglob(f"{done['id']}*.stall*"))
+        # the stalled first draw is not deleted: it is in rejected/ beside the take, named by its seed and its stall
+        assert len(kept_aside) == 1 and Path(kept_aside[0]).is_file() and Path(kept_aside[0]).parent.name == "rejected"
+        assert Path(kept_aside[0]).name.endswith(".seed8.stall-quiet-at-2.0s.wav") and voice.stall(Path(kept_aside[0])) == 2.0
+        assert "the draws not kept are in" in done["log"]
         assert voice.stall(server.HOME / take["path"]) is None
         # a part that stalls on every seed: three draws again, then the first kept and said
         count = len(requests_of(folder))
         take = wait(client.post("/api/voice/takes", json={"text": "ALWAYS STALL here.", "seed": 3, "asr": False}).json()["id"])["voice"]
         assert [r["seed"] for r in requests_of(folder)[count:]] == [3, 4, 5, 6]
+        kept_aside = take["stalled"][0].pop("rejected")
         assert take["stalled"] == [{"part": 1, "at_s": 2.0, "redraws": 3, "seed": 3, "still": 2.0}]
+        assert sorted(Path(one_file).name.split(".")[-4] for one_file in kept_aside) == ["seed4", "seed5", "seed6"]
         # a take that never stalls is asked once
         count = len(requests_of(folder))
         take = wait(client.post("/api/voice/takes", json={"text": "No trouble here.", "seed": 4, "asr": False}).json()["id"])["voice"]
@@ -687,8 +694,11 @@ def test_a_one_request_take_that_stalls_is_made_again_with_the_next_seed():
     one = OneRequest()
     measured = voice.unstalled(job, one, params, wav, None, {"audio_s": 7.0, "first_audio_ms": 80.0, "load_s": 5.0})
     assert one.seeds == [(12, False), (13, False)] and measured["audio_s"] == 4.0 and measured["first_audio_ms"] == 80.0
+    kept_aside = measured["stalled"].pop("rejected")
     assert measured["stalled"] == {"at_s": 2.0, "redraws": 2, "seed": 13, "still": None} and voice.stall(wav) is None
     assert not list(folder.glob("*.stall*")) and job["log"].count("a Drama 3 stall") == 2
+    assert sorted(Path(one_file).name for one_file in kept_aside) == ["t.seed11.stall-quiet-at-2.0s.wav", "t.seed12.stall-quiet-at-2.0s.wav"]
+    assert all((folder / "rejected" / Path(one_file).name).is_file() for one_file in kept_aside)
 
 
 def test_the_word_check_is_the_engines():
