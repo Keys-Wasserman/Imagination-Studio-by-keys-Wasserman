@@ -75,6 +75,19 @@ MAC = sys.platform == "darwin"
 PREFIX = Path(os.environ.get("PREFIX", Path.home() / ".local/opt/tensorfold-studio")).expanduser()
 
 
+def rocm_torch(prefix: Path | None = None) -> bool:
+    """The studio venv's torch is a ROCm build (an AMD GPU, as on a Strix Halo): its torch/version.py names a HIP
+    version. Read from the file, never imported: the app does not load torch for this."""
+
+    for one in ((prefix or PREFIX) / "venv" / "lib").glob("python*/site-packages/torch/version.py"):
+        try:
+            if re.search(r"^hip\b.*=\s*['\"]\d", one.read_text(), re.M):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def comfy_kind_path() -> Path:
     """The loaded-model mark for this process's ComfyUI. Port 8190 keeps PREFIX/comfy.kind."""
 
@@ -359,6 +372,11 @@ class Comfy:
     def __init__(self) -> None:
         if WINCUDA:
             self.label = "ComfyUI · native Windows (CUDA)"
+        elif SPARK and rocm_torch():
+            # the same nodes and graph on PyTorch's ROCm build (Radeon 8060S, gfx1151, ROCm 7.2, torch 2.14.1+rocm7.2,
+            # PyTorch's attention): 43.8 s of song in 410.6 s (9.38) and 20.0 s in 180.5 s (9.03) through the app,
+            # the text encoder's autoregressive pass about half of it; about 30.6 GB of GPU memory at the peak
+            self.label, self.RTF = "ComfyUI · AMD GPU (ROCm)", 9.4
         self.idle_s = float(os.environ.get("MUSIC3_IDLE_S", 300))
         self.models = Path(os.environ.get("SPARK_MODELS", Path.home() / "spark-studio-models")).expanduser() / "MiniMax-Music3-Comfy"
         self.mutex = threading.RLock()
