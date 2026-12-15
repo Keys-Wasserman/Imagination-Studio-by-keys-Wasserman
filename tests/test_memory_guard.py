@@ -347,3 +347,19 @@ def test_a_song_refused_on_a_card_says_the_card_to_a_tenth_and_what_lets_it_in(m
     assert not said["fits"]
     has = f"GPU (NVIDIA GeForce RTX 5090) has {said['available_mb'] / 1000:.1f} GB"
     assert has in said["reason"] and "24.6 GB at its peak" in said["reason"] and "STUDIO_ROOM_MB" in said["reason"], said["reason"]
+
+
+def test_a_fast_fall_from_far_above_the_floor_is_a_model_loading_not_a_machine_running_out():
+    floor = 12440
+    # seen on a 128 GB Radeon 8060S loading MiniMax Music 3 from a warm page cache: 22 GB gone in 0.25 s, 90 GB left
+    assert G.verdict([(0.0, 111800), (0.25, 89718)], floor) == ""
+    assert G.verdict([(0.0, 100000), (0.25, 60000)], floor) == ""
+    # the same speed of fall nearer the floor is still stopped, and the floor itself does not change
+    assert "falling by" in G.verdict([(0.0, 3 * floor + 30000), (0.25, 3 * floor - 1000)], floor)
+    assert "falling by" in G.verdict([(0.0, 60000), (0.25, 30000)], floor)
+    assert "under the floor" in G.verdict([(0.0, 100000), (0.05, floor - 1)], floor)
+    assert G.RATE_MARGIN * floor > 2 * floor  # the stall rule (twice the floor) is inside the margin
+    # a genuine approach: steady 10 GB a second from 60 GB; the rate rule fires on the way down, before the floor
+    samples = [(0.0, 60000), (0.25, 57500)]
+    assert G.verdict(samples, floor) == ""
+    assert "falling by" in G.verdict([(0.0, 40000), (0.25, 20000)], floor)
