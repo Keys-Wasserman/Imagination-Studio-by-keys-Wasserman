@@ -102,6 +102,11 @@ MEASURED = {"int8": ((15_390, 57_575), (39_216, 62_187), (39_216, 64_200), (59_8
             "bf16": ((7_290, 75_369), (7_360, 74_805), (15_390, 75_898), (16_560, 75_841), (16_560, 76_160), (25_760, 76_237),
                      (30_360, 76_505), (34_960, 76_600))}
 POLL_S, RATE_WINDOW_S, STALL_WINDOW_S, STALL_SHARE = 0.05, 0.25, 2.0, 0.5
+# Where the GPU has its own carve-out (an N1X: guard_mode "warn"), MemAvailable phantom-collapses while ComfyUI stages
+# a model: one 0.1 s step takes it down 10 to 21 GB with free and anon unmoved (the kernel's batched per-CPU counters),
+# which stopped renders at 20 GB available, 6 GB available and at the floor. There the rate and floor read free memory
+# plus the model files' page cache (which release_cache gives back), over this long window
+SUSTAINED_WINDOW_S = 1.0
 
 
 # ---------- the machine ----------
@@ -1069,24 +1074,40 @@ def faces_check(frames: int, weights: str = "bf16", available_mb: int | None = N
 
 # ---------- layer 2: the floor under a running server ----------
 
-def verdict(samples: list[tuple[float, int]], floor: int, stalled: float = 0.0) -> str:
+def verdict(samples: list[tuple[float, int]], floor: int, stalled: float = 0.0, frees: list[tuple[float, int]] | None = None) -> str:
     """Why the server must stop now ("" while it may run). ``samples`` are (time, MB available), newest last;
     ``stalled`` is the share of the last STALL_WINDOW_S in which every task waited on memory. A stall stops the
     server only under twice the floor available: loading the models from a cold start (the text encoder, then
     42 GB of H3 staged from the page cache) has the kernel reclaim cache for seconds, which it counts as waiting
     on memory, with half the machine still available (a 2-minute clip was stopped so with 62 GB available, and
-    ran to the end without the stop). Running out is caught by the floor and the rate of the fall."""
+    ran to the end without the stop). Running out is caught by the floor and the rate of the fall.
+
+    ``frees`` (time, MB free) is the reading on a machine whose GPU has its own carve-out (``guard_mode`` "warn", an
+    RTX Spark N1X on Linux): free memory plus the model files' page cache, which ``release_cache`` gives back. There
+    /proc/meminfo's available figure is not to be trusted over a tenth of a second while ComfyUI stages a model: one
+    step takes it down 10 to 21 GB with nothing allocated (free and anon unmoved: the kernel's batched per-CPU
+    counters). So there the floor wants the low reading to hold, the rate wants a fall that shows in most steps of a
+    second, and a stall wants free memory actually low."""
 
     now, free = samples[-1]
-    if free < floor:
+    warn = guard_mode() == "warn"
+    on_card = warn and bool(frees)
+    if free < floor and (not on_card or next(m for t, m in samples if now - t <= SUSTAINED_WINDOW_S) < floor):
         return f"{free} MB available, under the floor of {floor} MB"
-    before = next(((t, m) for t, m in samples if now - t <= RATE_WINDOW_S), samples[-1])
-    if now - before[0] >= RATE_WINDOW_S * 0.6:
-        fall = (before[1] - free) / (now - before[0])
-        if fall > 0 and free - fall < floor / 3:
-            return (f"{free} MB available and falling by {fall:.0f} MB a second, which is under {floor // 3} MB within a second "
+    window = SUSTAINED_WINDOW_S if on_card else RATE_WINDOW_S
+    trend = frees if on_card else samples
+    at, label = trend[-1][1], ("free" if on_card else "available")
+    target = floor // 3
+    before = next(((t, m) for t, m in trend if now - t <= window), trend[-1])
+    if now - before[0] >= window * 0.6:
+        fall = (before[1] - at) / (now - before[0])
+        steps = [earlier[1] - later[1] for earlier, later in zip(trend, trend[1:]) if now - later[0] <= window]
+        sustained = not on_card or (steps and sum(1 for step in steps if step > 0) >= len(steps) * 3 // 4)
+        steady = bool(on_card and samples[-1][1] >= next(m for t, m in samples if now - t <= window) - 500)
+        if sustained and not steady and fall > 0 and at - fall < target:
+            return (f"{at} MB {label} and falling by {fall:.0f} MB a second, which is under {target} MB within a second "
                     f"(the floor is {floor} MB)")
-    if STALL_SHARE and stalled >= STALL_SHARE and free < 2 * floor:
+    if STALL_SHARE and stalled >= STALL_SHARE and free < 2 * floor and not (on_card and frees[-1][1] >= keep_free_mb(floor)):
         return f"the machine spent {100 * stalled:.0f} % of the last {STALL_WINDOW_S:g} s waiting on memory, with {free} MB available"
     return ""
 
@@ -1194,7 +1215,7 @@ def watch(pid: int, floor: int, say=print) -> int:
             handle.write("1000")
     except OSError:
         pass
-    meter, samples, stalls, releasing, released = Meter(), [], [], [None], [0.0, 0]
+    meter, samples, frees, stalls, releasing, released = Meter(), [], [], [], [None], [0.0, 0]
     keep = keep_free_mb(floor)
     try:  # what the machine had before this server took anything: room_mb() reads it while the server runs
         scratch = state_file() + ".tmp"
@@ -1220,8 +1241,10 @@ def watch(pid: int, floor: int, say=print) -> int:
     while alive(pid):
         now, mem = time.monotonic(), meter.read()
         samples.append((now, mem["available"]))
-        while now - samples[0][0] > 1.0:
+        frees.append((now, mem["free"] + mem["cache"] if guard_mode() == "warn" else mem["free"]))
+        while now - samples[0][0] > SUSTAINED_WINDOW_S:
             samples.pop(0)
+            frees.pop(0)
         stall, stalled = meter.stall_us(), 0.0
         if stall is not None:
             stalls.append((now, stall))
@@ -1229,7 +1252,7 @@ def watch(pid: int, floor: int, say=print) -> int:
                 stalls.pop(0)
             if now - stalls[0][0] >= STALL_WINDOW_S * 0.9:
                 stalled = (stall - stalls[0][1]) / 1e6 / (now - stalls[0][0])
-        why = verdict(samples, floor, stalled)
+        why = verdict(samples, floor, stalled, frees)
         if why:
             try:
                 os.kill(pid, signal.SIGKILL)

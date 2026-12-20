@@ -144,6 +144,54 @@ def test_when_the_floor_stops_the_server():
     assert "under the floor" in G.verdict([(0.0, 13000), (0.05, floor - 1)], floor, stalled=0.7)
 
 
+def test_on_an_n1x_the_rate_is_read_on_free_not_the_phantom_available():
+    """The GPU has its own carve-out there (guard_mode "warn"): ComfyUI staging a 42 GB model makes MemAvailable collapse by
+    10 GB in 0.11 s (reclaim accounting, the page cache given back) while MemFree stays at 7 GB and nothing runs out; it
+    stopped a render at 20 GB available. The carve-out's driver draws from free memory, so the rate is read there, over
+    a second: a MemFree fall that holds stops the server; a phantom available collapse does not."""
+    floor = 8000
+    had = {name: os.environ.get(name) for name in ("STUDIO_MEMORY_GUARD", "STUDIO_N1X")}
+    os.environ["STUDIO_N1X"] = "1"
+    try:
+        assert G.guard_mode() == "warn"
+        # the profile from the stopped render: available phantom-collapses, free is flat over a second
+        avail = [(0.0, 27650), (0.5, 28000), (0.9, 20000), (1.0, 16342)]
+        frees = [(0.0, 8374), (0.5, 8600), (0.9, 7600), (1.0, 7412)]
+        assert G.verdict(avail, floor, frees=frees) == ""
+        # the same load, 51 % "stalled" on reclaiming the cache while free memory rose 6 to 13 GB: not a machine running out
+        assert G.verdict([(0.0, 21000), (0.25, 12934)], floor, stalled=0.51, frees=[(0.0, 6292), (0.25, 12722)]) == ""
+        # stalled with free memory under the keep-free mark: stopped, as on a Spark
+        assert "waiting on memory" in G.verdict([(0.0, 13000), (0.25, 12934)], floor, stalled=0.51, frees=[(0.0, 5000), (0.25, 4900)])
+        # the profile that stopped the render: one 0.1 s step drops the reading 12 to 15 GB with nothing allocated
+        # (anon flat, the cache unchanged); the step before it fell only 200 MB, the one before rose: a counter artifact
+        avail = [(0.0, 27727), (0.5, 27622), (0.9, 27622), (1.0, 9494)]
+        frees = [(0.0, 9081), (0.5, 8954), (0.9, 8718), (1.0, 6026)]
+        assert G.verdict(avail, floor, frees=frees) == ""
+        # the loader mapping the 42 GB file: free falls in every step (7.5 to 3.5 GB over 3 s) while available holds at
+        # 8.1 GB: those pages are the cache, given back under the keep-free mark; not a machine running out
+        avail = [(0.0, 8217), (0.5, 8134), (1.0, 8197)]
+        frees = [(0.0, 6460), (0.25, 6164), (0.5, 5755), (0.75, 5035), (1.0, 3497)]
+        assert G.verdict(avail, floor, frees=frees) == ""
+        # free really falling in every step toward a third of the floor for a second, available falling with it: stopped
+        frees = [(0.0, 9000), (0.25, 7000), (0.5, 5000), (0.75, 3000), (1.0, 1000)]
+        assert "2666 MB within a second" in G.verdict([(0.0, 40000), (0.5, 30000), (1.0, 10000)], floor, frees=frees)
+        # the profile that stopped the render at the floor: available 27463 -> 18223 -> 6600 in 0.22 s while free went
+        # 5892 -> 5035 and anon held: a phantom step, not a machine under the floor
+        avail = [(0.0, 27463), (0.1, 27463), (0.22, 18223), (0.33, 6600)]
+        frees = [(0.0, 6142), (0.1, 5892), (0.22, 5500), (0.33, 5035)]
+        assert G.verdict(avail, floor, frees=frees) == ""
+        # under the floor for the whole second: stopped
+        assert "under the floor" in G.verdict([(0.0, 7000), (0.5, 6900), (1.0, 6800)], floor, frees=[(0.0, 6000), (0.5, 6000), (1.0, 6000)])
+        assert "under the floor" in G.verdict([(0.0, 9000), (0.3, floor - 1)], floor)
+    finally:
+        G._N1X.clear()
+        for name, value in had.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def test_the_watch_stops_a_process_under_the_floor_and_leaves_one_above_it():
     if not LINUX:
         return
